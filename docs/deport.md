@@ -338,7 +338,6 @@ Deployment indítása:
 
 ```console
 $ kubectl apply -f k8s/
-configmap/load-generator-config created
 namespace/c05xz5 unchanged
 configmap/nginx-config created
 deployment.apps/nginx-frontend created
@@ -403,3 +402,70 @@ nginx-frontend-76c6598fcb-qhjfq   1m           13Mi
 python-backend-b95957759-dw7gj    147m         27Mi
 python-backend-b95957759-nbsng    1m           27Mi
 ```
+
+---
+
+# 4.1 Load generator deployment és HPA setup
+
+Létrehoztam a load generator deploymentet a specifikáció alapján (`k8s/load-generator-deployment.yaml` valamint `k8s/load-generator-configmap.yaml`), majd apply-oltam a changeket:
+
+```console
+$ kubectl apply -f k8s/
+configmap/load-generator-config created
+deployment.apps/python-load-generator created
+namespace/c05xz5 unchanged
+configmap/nginx-config unchanged
+deployment.apps/nginx-frontend unchanged
+service/nginx-frontend unchanged
+deployment.apps/python-backend unchanged
+horizontalpodautoscaler.autoscaling/python-hpa created
+service/python-backend unchanged
+
+$ kubectl get deployment python-load-generator -n c05xz5
+NAME                    READY   UP-TO-DATE   AVAILABLE   AGE
+python-load-generator   1/1     1            1           10s
+```
+
+A load generator jelenleg ezeken a beállításokon fut:
+
+```yaml
+data:
+    BACKEND_URL: "http://python-backend:6767"
+    REQUEST_INTERVAL: "1"
+    COMPUTE_DURATION: "5"
+    CONCURRENT_REQUESTS: "3"
+```
+
+Az apply után elindul egy darab load generator pod replica (`python-load-generator-64bdc67bcb-g8vbn`), amely elkezdi requestekkel bombázni a server deploymentet. Ezt kézzel is lecsekkeltem, és az alábbi eredményeket kaptam.
+
+```console
+$ kubectl get hpa python-hpa -n c05xz5
+NAME         REFERENCE                   TARGETS       MINPODS   MAXPODS   REPLICAS   AGE
+python-hpa   Deployment/python-backend   cpu: 1%/50%   2         5         2          15s
+
+$ kubectl get hpa python-hpa -n c05xz5
+NAME         REFERENCE                   TARGETS         MINPODS   MAXPODS   REPLICAS   AGE
+python-hpa   Deployment/python-backend   cpu: 163%/50%   2         5         2          38s
+
+$ kubectl get hpa python-hpa -n c05xz5
+NAME         REFERENCE                   TARGETS         MINPODS   MAXPODS   REPLICAS   AGE
+python-hpa   Deployment/python-backend   cpu: 358%/50%   2         5         4          46s
+
+$ kubectl get hpa python-hpa -n c05xz5
+NAME         REFERENCE                   TARGETS         MINPODS   MAXPODS   REPLICAS   AGE
+python-hpa   Deployment/python-backend   cpu: 358%/50%   2         5         4          59s
+
+$ kubectl get hpa python-hpa -n c05xz5
+NAME         REFERENCE                   TARGETS         MINPODS   MAXPODS   REPLICAS   AGE
+python-hpa   Deployment/python-backend   cpu: 299%/50%   2         5         5          68s
+
+$ kubectl get hpa python-hpa -n c05xz5
+NAME         REFERENCE                   TARGETS         MINPODS   MAXPODS   REPLICAS   AGE
+python-hpa   Deployment/python-backend   cpu: 213%/50%   2         5         5          84s
+
+$ kubectl get hpa python-hpa -n c05xz5
+NAME         REFERENCE                   TARGETS         MINPODS   MAXPODS   REPLICAS   AGE
+python-hpa   Deployment/python-backend   cpu: 236%/50%   2         5         5          111s
+```
+
+A logokból látható, hogy ~2 perc alatt felscalel 2-ről 5 darab replica-ra, illetve a használt cpu idő még így is meghaladja a target CPU limitet a server deploymenten, majdnem ötszöröse. Így kb 25 replicara lenne szükség ahhoz hogy a podokon az 50%-os target teljesíthető legyen. Egyelőre ez csak egy rövid teszt.
