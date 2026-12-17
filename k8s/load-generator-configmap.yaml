@@ -7,6 +7,6 @@ metadata:
 
 data:
     BACKEND_URL: "http://python-backend:6767"
-    REQUEST_INTERVAL: "20"
+    REQUEST_INTERVAL: "100"
     COMPUTE_DURATION: "1"
     CONCURRENT_REQUESTS: "1"

@@ -1319,3 +1319,359 @@ $ while true; do echo "$(date +%T) $(curl -s --max-time 2 -w ' %{http_code}' loc
 A másodpercenként futtatott command 2 dolgot ad vissza: a response payloadot és a request status codeját. 23:22:31-kor nem volt payload és a status code 000 volt. Itt történt az nginx konténer leállítása. Ha az nginx vagy valamilyen szerver adott volna hibát, akkor ez a status code az valami értelmes érték lenne. Jelen esetben 000, ami arra utal, hogy a request nem ért el semmilyen szervert, és nem érkezett status code, mivel a NodePort servicenek nem volt endpointja. Nyilván vannak hiányosságai a shell commandnak, amivel teszteltem, így a pontos ok nem ismert, ez csak egy erős tipp.
 
 ---
+
+# 8 Configuration and application updates
+
+Eddig az image neve `python-app` volt tag nélkül, ami valójában `python-app:latest`. A feladat szerint a frissítéshez nem lehet csak a `latest` taget használni, ezért először lebuildeltem ugyanazt `python-homework:1.0` néven.
+
+```console
+$ docker build -t python-homework:1.0 python-app
+[+] Building 1.4s (10/10) FINISHED                                                         docker:default
+ => [internal] load build definition from Dockerfile                                                0.0s
+ => => transferring dockerfile: 277B                                                                0.0s
+ => [internal] load metadata for docker.io/library/python:3.12-slim                                 1.0s
+ => [internal] load .dockerignore                                                                   0.0s
+ => => transferring context: 4.99kB                                                                 0.0s
+ => [1/5] FROM docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016  0.0s
+ => [internal] load build context                                                                   0.1s
+ => => transferring context: 158B                                                                   0.1s
+ => CACHED [2/5] WORKDIR /app                                                                       0.0s
+ => CACHED [3/5] COPY requirements.txt .                                                            0.0s
+ => CACHED [4/5] RUN pip install --no-cache-dir -r requirements.txt                                 0.0s
+ => CACHED [5/5] COPY *.py .                                                                        0.0s
+ => exporting to image                                                                              0.1s
+ => => naming to docker.io/library/python-homework:1.0                                              0.0s
+ => => unpacking to docker.io/library/python-homework:1.0                                           0.0s
+```
+
+```console
+$ kubectl apply -f k8s/python-deployment.yaml -f k8s/load-generator-deployment.yaml
+deployment.apps/python-backend configured
+deployment.apps/python-load-generator configured
+
+$ kubectl rollout status deployment/python-backend -n c05xz5
+Waiting for deployment "python-backend" rollout to finish: 1 old replicas are pending termination...
+Waiting for deployment "python-backend" rollout to finish: 1 old replicas are pending termination...
+deployment "python-backend" successfully rolled out
+```
+
+Bár a kód ugyanaz maradt, az image neve a pod template része, ezért a változtatás egy rolling update-et indított. Ez a pod watch-ban is látszik: a régi `b95957759` podok helyett `6b87849675` podok jöttek létre, egyesével.
+
+```console
+$ kubectl get pods -n c05xz5 -w
+NAME                              READY   STATUS    RESTARTS   AGE
+nginx-frontend-76c6598fcb-9pj8p   1/1     Running   0          64m
+python-backend-b95957759-nbsng    1/1     Running   0          9h
+python-backend-b95957759-wptxj    1/1     Running   0          66m
+python-backend-6b87849675-cc8pp   0/1     Pending   0          0s
+python-backend-6b87849675-cc8pp   0/1     Pending   0          0s
+python-load-generator-7797b8bcdf-gjh2f   0/1     Pending   0          0s
+python-load-generator-7797b8bcdf-gjh2f   0/1     Pending   0          0s
+python-backend-6b87849675-cc8pp          0/1     ContainerCreating   0          0s
+python-load-generator-7797b8bcdf-gjh2f   0/1     ContainerCreating   0          0s
+python-backend-6b87849675-cc8pp          0/1     ContainerCreating   0          1s
+python-backend-6b87849675-cc8pp          0/1     Running             0          1s
+python-load-generator-7797b8bcdf-gjh2f   0/1     ContainerCreating   0          1s
+python-load-generator-7797b8bcdf-gjh2f   1/1     Running             0          1s
+python-backend-6b87849675-cc8pp          1/1     Running             0          6s
+python-backend-6b87849675-cc8pp          1/1     Running             0          6s
+python-backend-b95957759-wptxj           1/1     Terminating         0          68m
+python-backend-b95957759-wptxj           1/1     Terminating         0          68m
+python-backend-6b87849675-slxc9          0/1     Pending             0          0s
+python-backend-6b87849675-slxc9          0/1     Pending             0          0s
+python-backend-6b87849675-slxc9          0/1     ContainerCreating   0          0s
+python-backend-b95957759-wptxj           0/1     Completed           0          68m
+python-backend-6b87849675-slxc9          0/1     ContainerCreating   0          0s
+python-backend-6b87849675-slxc9          0/1     Running             0          0s
+python-backend-b95957759-wptxj           0/1     Completed           0          68m
+python-backend-b95957759-wptxj           0/1     Completed           0          68m
+python-backend-6b87849675-slxc9          1/1     Running             0          6s
+python-backend-6b87849675-slxc9          1/1     Running             0          6s
+python-backend-b95957759-nbsng           1/1     Terminating         0          10h
+python-backend-b95957759-nbsng           1/1     Terminating         0          10h
+python-backend-b95957759-nbsng           0/1     Completed           0          10h
+python-backend-b95957759-nbsng           0/1     Completed           0          10h
+python-backend-b95957759-nbsng           0/1     Completed           0          10h
+```
+
+A sorrend a rolling update alapértelmezett beállításait mutatja. Létrejön 1 új pod (`cc8pp`). Amikor a readiness probe sikeres, leáll egy régi pod (`wptxj`), és létrejön a következő új pod (`slxc9`). Amikor az is ready, leáll az utolsó régi pod (`nbsng`).
+
+A curl loop szerint ez alatt nem volt kiesés, minden válasz `200`:
+
+```console
+$ while true; do echo "$(date +%T) $(curl -s --max-time 2 -w ' %{http_code} exit=%{exitcode}' localhost:30033/api/info | tr -d '\n')"; sleep 1; done
+...
+00:29:21 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"} 200 exit=0
+00:29:22 {"hostname":"python-backend-b95957759-wptxj","version":"1.0"} 200 exit=0
+00:29:23 {"hostname":"python-backend-b95957759-wptxj","version":"1.0"} 200 exit=0
+00:29:24 {"hostname":"python-backend-6b87849675-cc8pp","version":"1.0"} 200 exit=0
+00:29:25 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"} 200 exit=0
+00:29:26 {"hostname":"python-backend-6b87849675-cc8pp","version":"1.0"} 200 exit=0
+00:29:27 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"} 200 exit=0
+00:29:28 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"} 200 exit=0
+00:29:29 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"} 200 exit=0
+00:29:30 {"hostname":"python-backend-6b87849675-slxc9","version":"1.0"} 200 exit=0
+00:29:31 {"hostname":"python-backend-6b87849675-cc8pp","version":"1.0"} 200 exit=0
+00:29:32 {"hostname":"python-backend-6b87849675-slxc9","version":"1.0"} 200 exit=0
+...
+```
+
+---
+
+# 8.1 Nginx konfiguráció frissítése
+
+A `nginx/index.html` és a `k8s/nginx-configmap.yaml` fájlban az `index.html` részhez hozzáadtam egy lorem ipsum bekezdést, majd applyoltam a ConfigMapot:
+
+```console
+$ kubectl apply -f k8s/nginx-configmap.yaml
+configmap/nginx-config configured
+
+$ date
+Fri Dec 18 00:31:02 CET 2026
+
+$ curl -s localhost:30033/ | grep -i lorem
+$ curl -s localhost:30033/ | grep -i lorem
+$ curl -s localhost:30033/ | grep -i lorem
+$ curl -s localhost:30033/ | grep -i lorem
+  <p>Lorem ipsum dolor sit amet consectetur adipisicing elit. Aliquid distinctio et magni sunt saepe id a, voluptatibus
+    Eos, delectus doloremque hic ab omnis exercitationem corrupti provident, asperiores illum fugiat aut inventore
+
+$ date
+Fri Dec 18 00:32:23 CET 2026
+```
+
+A ConfigMap `subPath` nélkül van mountolva, ezért a kubelet a pod újraindítása nélkül is kicseréli a fájlokat a podban. A csere egy symlink átírásával történik, így az nginx nem tud félig megírt fájlt olvasni. Az nginx minden requestnél a diskről olvassa az `index.html`-t, ezért az új oldal restart nélkül megjelenik.
+
+Az `nginx.conf` más eset: azt az nginx csak induláskor vagy reloadkor olvassa be, ezért egy konfiguráció változáshoz restart is kell:
+
+```console
+$ kubectl rollout restart deployment/nginx-frontend -n c05xz5
+```
+
+Ez 1 replika esetén sem okoz kiesést, mert a rolling update előbb elindítja az új podot, és csak utána állítja le a régit.
+
+---
+
+# 8.2 Python alkalmazás frissítése
+
+A `python-app/server.py`-ban átírtam az üzenetet és a verziót:
+
+```python
+VERSION = "2.0"
+MESSAGE = "Giga Python flask server!"
+```
+
+Lebuildeltem, 2.0 image taggel
+
+```console
+$ docker build -t python-homework:2.0 python-app
+[+] Building 1.3s (10/10) FINISHED                                                         docker:default
+ => [internal] load build definition from Dockerfile                                                0.0s
+ => => transferring dockerfile: 277B                                                                0.0s
+ => [internal] load metadata for docker.io/library/python:3.12-slim                                 0.7s
+ => [internal] load .dockerignore                                                                   0.0s
+ => => transferring context: 4.99kB                                                                 0.0s
+ => [1/5] FROM docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016  0.0s
+ => [internal] load build context                                                                   0.1s
+ => => transferring context: 1.34kB                                                                 0.1s
+ => CACHED [2/5] WORKDIR /app                                                                       0.0s
+ => CACHED [3/5] COPY requirements.txt .                                                            0.0s
+ => CACHED [4/5] RUN pip install --no-cache-dir -r requirements.txt                                 0.0s
+ => [5/5] COPY *.py .                                                                               0.0s
+ => exporting to image                                                                              0.2s
+ => => naming to docker.io/library/python-homework:2.0                                              0.0s
+ => => unpacking to docker.io/library/python-homework:2.0                                           0.0s
+```
+
+Ezután a `k8s/python-deployment.yaml`-ban átírtam az image-et `python-homework:2.0`-ra:
+
+```console
+$ kubectl apply -f k8s/python-deployment.yaml
+deployment.apps/python-backend configured
+
+$ kubectl rollout status deployment/python-backend -n c05xz5
+Waiting for deployment "python-backend" rollout to finish: 1 old replicas are pending termination...
+Waiting for deployment "python-backend" rollout to finish: 1 old replicas are pending termination...
+deployment "python-backend" successfully rolled out
+```
+
+A rolling update ugyanúgy zajlott, mint az előbb: az új podok: `nps8f` és `qchds`.
+
+```console
+$ kubectl get pods -n c05xz5 -w
+...
+python-backend-654d6dbc68-nps8f          0/1     Pending             0          0s
+python-backend-654d6dbc68-nps8f          0/1     Pending             0          0s
+python-backend-654d6dbc68-nps8f          0/1     ContainerCreating   0          0s
+python-backend-654d6dbc68-nps8f          0/1     ContainerCreating   0          0s
+python-backend-654d6dbc68-nps8f          0/1     Running             0          0s
+python-backend-654d6dbc68-nps8f          1/1     Running             0          5s
+python-backend-654d6dbc68-nps8f          1/1     Running             0          5s
+python-backend-6b87849675-cc8pp          1/1     Terminating         0          4m33s
+python-backend-6b87849675-cc8pp          1/1     Terminating         0          4m33s
+python-backend-654d6dbc68-qchds          0/1     Pending             0          0s
+python-backend-654d6dbc68-qchds          0/1     Pending             0          0s
+python-backend-654d6dbc68-qchds          0/1     ContainerCreating   0          0s
+python-backend-6b87849675-cc8pp          0/1     Completed           0          4m34s
+python-backend-654d6dbc68-qchds          0/1     ContainerCreating   0          1s
+python-backend-654d6dbc68-qchds          0/1     Running             0          1s
+python-backend-6b87849675-cc8pp          0/1     Completed           0          4m34s
+python-backend-6b87849675-cc8pp          0/1     Completed           0          4m34s
+python-backend-654d6dbc68-qchds          1/1     Running             0          6s
+python-backend-654d6dbc68-qchds          1/1     Running             0          6s
+python-backend-6b87849675-slxc9          1/1     Terminating         0          4m33s
+python-backend-6b87849675-slxc9          1/1     Terminating         0          4m33s
+python-backend-6b87849675-slxc9          0/1     Completed           0          4m34s
+python-backend-6b87849675-slxc9          0/1     Completed           0          4m34s
+python-backend-6b87849675-slxc9          0/1     Completed           0          4m34s
+...
+```
+
+A curl loopban viszont ezúttal 2 request elbukott:
+
+```console
+$ while true; do echo "$(date +%T) $(curl -s --max-time 2 -w ' %{http_code} exit=%{exitcode}' localhost:30033/api/info | tr -d '\n')"; sleep 1; done
+...
+00:33:48 {"hostname":"python-backend-6b87849675-cc8pp","version":"1.0"} 200 exit=0
+00:33:49 {"hostname":"python-backend-6b87849675-slxc9","version":"1.0"} 200 exit=0
+00:33:50 {"hostname":"python-backend-6b87849675-cc8pp","version":"1.0"} 200 exit=0
+00:33:51  000 exit=28
+00:33:54 {"hostname":"python-backend-654d6dbc68-nps8f","version":"2.0"} 200 exit=0
+00:33:55 {"hostname":"python-backend-654d6dbc68-nps8f","version":"2.0"} 200 exit=0
+00:33:56 {"hostname":"python-backend-654d6dbc68-qchds","version":"2.0"} 200 exit=0
+00:33:58  000 exit=28
+00:34:01 {"hostname":"python-backend-654d6dbc68-qchds","version":"2.0"} 200 exit=0
+00:34:02 {"hostname":"python-backend-654d6dbc68-nps8f","version":"2.0"} 200 exit=0
+00:34:03 {"hostname":"python-backend-654d6dbc68-qchds","version":"2.0"} 200 exit=0
+...
+```
+
+Az `exit=28` a curl timeout hibakódja: 2 másodpercig (`--max-time 2`) nem jött válasz, ezért a `000` (nem kaptunk HTTP választ). Emiatt hiányoznak a `00:33:52-53` és `00:33:59-00` sorok is. A 2 hiba kb. 7 másodperc különbséggel jött, ami megegyezik a 2 régi pod (`cc8pp`, `slxc9`) leállásának idejével.
+
+A ReplicaSetek és a rollout history:
+
+```console
+$ kubectl get replicasets -n c05xz5 -l app=python-backend
+NAME                        DESIRED   CURRENT   READY   AGE
+python-backend-654d6dbc68   2         2         2       35s
+python-backend-6b87849675   0         0         0       10h
+python-backend-b95957759    0         0         0       10h
+
+$ kubectl rollout history deployment/python-backend -n c05xz5
+deployment.apps/python-backend
+REVISION  CHANGE-CAUSE
+2         <none>
+3         <none>
+4         <none>
+```
+
+Az új ReplicaSet (`654d6dbc68`) futtatja a 2 podot. A régiek 0 poddal megmaradtak. Az alkalmazás az új verzióval is működik:
+
+```console
+$ curl -s localhost:30033/api/message
+{"application":"Kubernetes homework","message":"Giga Python flask server!"}
+
+$ curl -s localhost:30033/api/info
+{"hostname":"python-backend-654d6dbc68-nps8f","version":"2.0"}
+
+$ curl -s "localhost:30033/api/compute?seconds=2"
+{"calculation":"prime numbers","execution_time":2.02,"hostname":"python-backend-654d6dbc68-qchds","result":25438}
+```
+
+---
+
+# 8.3 Load generator konfiguráció frissítése
+
+A `k8s/load-generator-configmap.yaml`-ban visszaállítottam a high load értékeket (1 másodpercenként 10 darab 10 másodperces request), majd applyoltam és újraindítottam a load generatort. Erre azért van szükség, mert a ConfigMapból jövő env változókat a futó konténer nem látja, csak induláskor olvassa be őket.
+
+```console
+$ kubectl apply -f k8s/load-generator-configmap.yaml
+configmap/load-generator-config configured
+
+$ kubectl rollout restart deployment/python-load-generator -n c05xz5
+deployment.apps/python-load-generator restarted
+
+$ kubectl rollout status deployment/python-load-generator -n c05xz5
+deployment "python-load-generator" successfully rolled out
+
+$ kubectl exec deployment/python-load-generator -n c05xz5 -- env | grep -E 'REQUEST_INTERVAL|COMPUTE_DURATION|CONCURRENT_REQUESTS'
+COMPUTE_DURATION=10
+CONCURRENT_REQUESTS=10
+REQUEST_INTERVAL=1
+```
+
+Az új pod már az új értékeket használja. A pod watch-ban a restart és az utána következő scale up is látszik:
+
+```console
+$ kubectl get pods -n c05xz5 -w
+...
+python-backend-654d6dbc68-wzrvw          0/1     Pending             0          0s
+python-backend-654d6dbc68-wzrvw          0/1     Pending             0          0s
+python-backend-654d6dbc68-wzrvw          0/1     ContainerCreating   0          0s
+python-backend-654d6dbc68-wzrvw          0/1     ContainerCreating   0          0s
+python-backend-654d6dbc68-wzrvw          0/1     Running             0          0s
+python-backend-654d6dbc68-wzrvw          1/1     Running             0          6s
+python-backend-654d6dbc68-wzrvw          1/1     Running             0          6s
+python-load-generator-56966dc88c-wvjbs   0/1     Pending             0          0s
+python-load-generator-56966dc88c-wvjbs   0/1     Pending             0          0s
+python-load-generator-56966dc88c-wvjbs   0/1     ContainerCreating   0          0s
+python-load-generator-56966dc88c-wvjbs   0/1     ContainerCreating   0          1s
+python-load-generator-56966dc88c-wvjbs   1/1     Running             0          1s
+python-load-generator-7797b8bcdf-gjh2f   1/1     Terminating         0          5m57s
+python-load-generator-7797b8bcdf-gjh2f   1/1     Terminating         0          5m57s
+python-load-generator-7797b8bcdf-gjh2f   0/1     Error               0          5m57s
+python-load-generator-7797b8bcdf-gjh2f   0/1     Error               0          5m58s
+python-load-generator-7797b8bcdf-gjh2f   0/1     Error               0          5m58s
+python-backend-654d6dbc68-vz5cx          0/1     Pending             0          0s
+python-backend-654d6dbc68-vz5cx          0/1     Pending             0          0s
+python-backend-654d6dbc68-hjbvl          0/1     Pending             0          0s
+python-backend-654d6dbc68-hjbvl          0/1     Pending             0          0s
+python-backend-654d6dbc68-vz5cx          0/1     ContainerCreating   0          0s
+python-backend-654d6dbc68-hjbvl          0/1     ContainerCreating   0          0s
+python-backend-654d6dbc68-vz5cx          0/1     ContainerCreating   0          0s
+python-backend-654d6dbc68-hjbvl          0/1     ContainerCreating   0          0s
+python-backend-654d6dbc68-vz5cx          0/1     Running             0          0s
+python-backend-654d6dbc68-hjbvl          0/1     Running             0          0s
+python-backend-654d6dbc68-hjbvl          1/1     Running             0          6s
+python-backend-654d6dbc68-vz5cx          1/1     Running             0          6s
+python-backend-654d6dbc68-hjbvl          1/1     Running             0          6s
+python-load-generator-56966dc88c-wvjbs   1/1     Running             0          73s
+```
+
+A 4. és 5. replica (`vz5cx`, `hjbvl`) már a high load miatt jött létre, egyszerre, egy HPA lépésben. A curl loopban is megjelennek az új hostnamek:
+
+```console
+$ while true; do echo "$(date +%T) $(curl -s --max-time 2 -w ' %{http_code} exit=%{exitcode}' localhost:30033/api/info | tr -d '\n')"; sleep 1; done
+...
+00:35:07 {"hostname":"python-backend-654d6dbc68-nps8f","version":"2.0"} 200 exit=0
+00:35:08 {"hostname":"python-backend-654d6dbc68-wzrvw","version":"2.0"} 200 exit=0
+00:35:09 {"hostname":"python-backend-654d6dbc68-wzrvw","version":"2.0"} 200 exit=0
+...
+00:35:41 {"hostname":"python-backend-654d6dbc68-nps8f","version":"2.0"} 200 exit=0
+00:35:42 {"hostname":"python-backend-654d6dbc68-vz5cx","version":"2.0"} 200 exit=0
+00:35:43 {"hostname":"python-backend-654d6dbc68-qchds","version":"2.0"} 200 exit=0
+00:35:44 {"hostname":"python-backend-654d6dbc68-vz5cx","version":"2.0"} 200 exit=0
+00:35:45 {"hostname":"python-backend-654d6dbc68-nps8f","version":"2.0"} 200 exit=0
+00:35:46 {"hostname":"python-backend-654d6dbc68-hjbvl","version":"2.0"} 200 exit=0
+...
+00:39:36 {"hostname":"python-backend-654d6dbc68-nps8f","version":"2.0"} 200 exit=0
+00:39:37 {"hostname":"python-backend-654d6dbc68-vz5cx","version":"2.0"} 200 exit=0
+```
+
+A CPU használat és a HPA állapota 90 másodperccel a restart után:
+
+```console
+$ sleep 90; kubectl top pods -n c05xz5
+NAME                                     CPU(cores)   MEMORY(bytes)
+nginx-frontend-76c6598fcb-9pj8p          1m           16Mi
+python-backend-654d6dbc68-hjbvl          272m         26Mi
+python-backend-654d6dbc68-nps8f          432m         27Mi
+python-backend-654d6dbc68-qchds          446m         28Mi
+python-backend-654d6dbc68-vz5cx          463m         26Mi
+python-backend-654d6dbc68-wzrvw          429m         28Mi
+python-load-generator-56966dc88c-wvjbs   3m           28Mi
+
+$ kubectl get hpa python-hpa -n c05xz5
+NAME         REFERENCE                   TARGETS         MINPODS   MAXPODS   REPLICAS   AGE
+python-hpa   Deployment/python-backend   cpu: 408%/50%   2         5         5          3h36m
+```

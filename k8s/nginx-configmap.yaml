@@ -33,6 +33,21 @@ data:
 
           <pre id="output">Click a button to call the backend.</pre>
 
+          <p>Lorem ipsum dolor sit amet consectetur adipisicing elit. Aliquid distinctio et magni sunt saepe id a, voluptatibus
+            deserunt repellat neque quibusdam, unde ipsum quod, consequatur temporibus dolorum ad eveniet eum.
+            Eos, delectus doloremque hic ab omnis exercitationem corrupti provident, asperiores illum fugiat aut inventore
+            laboriosam quo itaque quae nesciunt nihil adipisci aliquid velit facere. Dicta soluta officia delectus atque
+            blanditiis.
+            Voluptates atque magnam provident repudiandae eligendi ut eum, vero nemo vitae quia dolores libero sed explicabo
+            cum, natus accusantium minus consectetur similique quo! Atque, laudantium quam. Ipsum impedit magni officia.
+            Reiciendis omnis, cum magnam voluptate dolorum adipisci, recusandae nemo nisi qui deserunt, repellendus rerum
+            quaerat unde dicta! Quaerat dolorum voluptates quisquam corrupti doloribus, nam eligendi ipsum sapiente voluptatibus
+            provident suscipit!
+            Perspiciatis cum dolore consequatur, atque enim molestiae, corporis perferendis asperiores reiciendis quam quidem
+            doloribus inventore itaque voluptas ex soluta tempora modi, animi quia maiores? Architecto dicta provident dolores
+            quia deleniti.
+          </p>
+
           <script>
             const output = document.getElementById("output");
             const buttons = document.querySelectorAll("button");

@@ -17,7 +17,7 @@ spec:
         spec:
             containers:
                 - name: python-backend
-                  image: python-app
+                  image: python-homework:2.0
                   imagePullPolicy: IfNotPresent
                   env:
                       - name: APP_MODE

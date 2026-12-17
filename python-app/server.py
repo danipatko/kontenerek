@@ -3,8 +3,8 @@ import time
 from primes import count_primes_for
 from flask import Flask, jsonify, request
 
-VERSION = "1.0"
-MESSAGE = "Epic Python flask server!"
+VERSION = "2.0"
+MESSAGE = "Giga Python flask server!"
 PORT = 5000
 DEFAULT_SECONDS = 1.0
 MAX_SECONDS = 15.0
