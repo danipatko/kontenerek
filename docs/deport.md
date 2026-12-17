@@ -1019,3 +1019,303 @@ python-backend-b95957759-kl7bk   0/1     Completed     0          9m15s
 ```
 
 ---
+
+# 7.1 Pyhton backend recovery
+
+2 futó python backend instance:
+
+````console
+$ kubectl get pods -n c05xz5 -l app=python-backend -o wide
+NAME                             READY   STATUS    RESTARTS   AGE   IP           NODE              NOMINATED NODE   READINESS GATES
+python-backend-b95957759-dw7gj   1/1     Running   0          8h    10.42.0.14   desktop-7pujmos   <none>           <none>
+python-backend-b95957759-nbsng   1/1     Running   0          8h    10.42.0.15   desktop-7pujmos   <none>           <none>
+```
+
+Egyet kilövök:
+
+```console
+$ kubectl delete pod python-backend-b95957759-dw7gj -n c05xz5
+pod "python-backend-b95957759-dw7gj" deleted from c05xz5 namespace
+````
+
+```console
+$ kubectl get pods -n c05xz5 -w
+NAME                              READY   STATUS    RESTARTS   AGE
+nginx-frontend-76c6598fcb-qhjfq   1/1     Running   0          8h
+python-backend-b95957759-dw7gj    1/1     Running   0          8h
+python-backend-b95957759-nbsng    1/1     Running   0          8h
+python-backend-b95957759-dw7gj    1/1     Terminating   0          8h
+python-backend-b95957759-dw7gj    1/1     Terminating   0          8h
+python-backend-b95957759-wptxj    0/1     Pending       0          0s
+python-backend-b95957759-wptxj    0/1     Pending       0          0s
+python-backend-b95957759-wptxj    0/1     ContainerCreating   0          0s
+python-backend-b95957759-dw7gj    0/1     Completed           0          8h
+python-backend-b95957759-wptxj    0/1     ContainerCreating   0          0s
+python-backend-b95957759-wptxj    0/1     Running             0          1s
+python-backend-b95957759-dw7gj    0/1     Completed           0          8h
+python-backend-b95957759-dw7gj    0/1     Completed           0          8h
+python-backend-b95957759-wptxj    1/1     Running             0          6s
+python-backend-b95957759-wptxj    1/1     Running             0          6s
+```
+
+Látszik, hogy a korábbi pod (`dw7gj`) terminating státuszba kerül a törlés hatására, de mivel a replicasetben muszáj 2 darabnak lennie, ezért a Kubernetes egyből létrehoz egy másik példányt (`wptxj`).
+
+```console
+$ kubectl get pods -n c05xz5 -l app=python-backend -o wide
+NAME                             READY   STATUS    RESTARTS   AGE   IP           NODE              NOMINATED NODE   READINESS GATES
+python-backend-b95957759-nbsng   1/1     Running   0          8h    10.42.0.15   desktop-7pujmos   <none>           <none>
+python-backend-b95957759-wptxj   1/1     Running   0          17s   10.42.0.36   desktop-7pujmos   <none>           <none>
+```
+
+A konténer sikeresen létrejött. Honnan tudjuk megállapítani, hogy nem volt kiesés az nginx szolgálatatásban? Csináltam egy kis shell scriptet, amely másodpercenként lekérdezi a /api/info endpointot. Ez odaadja azt a konténert, amely válaszol az adott requestre. Ha kimaradás van, akkor várhatóan 404-et fog adni az nginx, mert a proxyzott konténer nem válaszol.
+
+```console
+$ while true; do echo "$(date +%T) $(curl -s --max-time 2 -w ' %{http_code}' localhost:30033/api/info)"; sleep 1; done
+
+...
+23:21:03 {"hostname":"python-backend-b95957759-dw7gj","version":"1.0"}
+ 200
+23:21:04 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:05 {"hostname":"python-backend-b95957759-dw7gj","version":"1.0"}
+ 200
+23:21:06 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:07 {"hostname":"python-backend-b95957759-dw7gj","version":"1.0"}
+ 200
+23:21:08 {"hostname":"python-backend-b95957759-dw7gj","version":"1.0"}
+ 200
+23:21:09 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:10 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:11 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:12 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:13 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:14 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:15 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:16 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:17 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:18 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:19 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:20 {"hostname":"python-backend-b95957759-wptxj","version":"1.0"}
+ 200
+23:21:21 {"hostname":"python-backend-b95957759-wptxj","version":"1.0"}
+ 200
+23:21:22 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:23 {"hostname":"python-backend-b95957759-wptxj","version":"1.0"}
+ 200
+23:21:24 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+...
+```
+
+A logok alapján szépen látszik, hogy nem történt kimaradás. Ellenben amíg a másik konténer rekreálódott, a megmaradt `nbsng` konténer kezelte az összes requestet.
+
+# 7.2 Nginx backend recovery
+
+2 futó python backend instance:
+
+````console
+$ kubectl get pods -n c05xz5 -l app=python-backend -o wide
+NAME                             READY   STATUS    RESTARTS   AGE   IP           NODE              NOMINATED NODE   READINESS GATES
+python-backend-b95957759-dw7gj   1/1     Running   0          8h    10.42.0.14   desktop-7pujmos   <none>           <none>
+python-backend-b95957759-nbsng   1/1     Running   0          8h    10.42.0.15   desktop-7pujmos   <none>           <none>
+```
+
+Egyet kilövök:
+
+```console
+$ kubectl delete pod python-backend-b95957759-dw7gj -n c05xz5
+pod "python-backend-b95957759-dw7gj" deleted from c05xz5 namespace
+````
+
+```console
+$ kubectl get pods -n c05xz5 -w
+NAME                              READY   STATUS    RESTARTS   AGE
+nginx-frontend-76c6598fcb-qhjfq   1/1     Running   0          8h
+python-backend-b95957759-dw7gj    1/1     Running   0          8h
+python-backend-b95957759-nbsng    1/1     Running   0          8h
+python-backend-b95957759-dw7gj    1/1     Terminating   0          8h
+python-backend-b95957759-dw7gj    1/1     Terminating   0          8h
+python-backend-b95957759-wptxj    0/1     Pending       0          0s
+python-backend-b95957759-wptxj    0/1     Pending       0          0s
+python-backend-b95957759-wptxj    0/1     ContainerCreating   0          0s
+python-backend-b95957759-dw7gj    0/1     Completed           0          8h
+python-backend-b95957759-wptxj    0/1     ContainerCreating   0          0s
+python-backend-b95957759-wptxj    0/1     Running             0          1s
+python-backend-b95957759-dw7gj    0/1     Completed           0          8h
+python-backend-b95957759-dw7gj    0/1     Completed           0          8h
+python-backend-b95957759-wptxj    1/1     Running             0          6s
+python-backend-b95957759-wptxj    1/1     Running             0          6s
+```
+
+Látszik, hogy a korábbi pod (`dw7gj`) terminating státuszba kerül a törlés hatására, de mivel a replicasetben muszáj 2 darabnak lennie, ezért a Kubernetes egyből létrehoz egy másik példányt (`wptxj`).
+
+```console
+$ kubectl get pods -n c05xz5 -l app=python-backend -o wide
+NAME                             READY   STATUS    RESTARTS   AGE   IP           NODE              NOMINATED NODE   READINESS GATES
+python-backend-b95957759-nbsng   1/1     Running   0          8h    10.42.0.15   desktop-7pujmos   <none>           <none>
+python-backend-b95957759-wptxj   1/1     Running   0          17s   10.42.0.36   desktop-7pujmos   <none>           <none>
+```
+
+A konténer sikeresen létrejött. Honnan tudjuk megállapítani, hogy nem volt kiesés az nginx szolgálatatásban? Csináltam egy kis shell scriptet, amely másodpercenként lekérdezi a /api/info endpointot. Ez odaadja azt a konténert, amely válaszol az adott requestre. Ha kimaradás van, akkor várhatóan 404-et fog adni az nginx, mert a proxyzott konténer nem válaszol.
+
+```console
+$ while true; do echo "$(date +%T) $(curl -s --max-time 2 -w ' %{http_code}' localhost:30033/api/info)"; sleep 1; done
+
+...
+23:21:03 {"hostname":"python-backend-b95957759-dw7gj","version":"1.0"}
+ 200
+23:21:04 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:05 {"hostname":"python-backend-b95957759-dw7gj","version":"1.0"}
+ 200
+23:21:06 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:07 {"hostname":"python-backend-b95957759-dw7gj","version":"1.0"}
+ 200
+23:21:08 {"hostname":"python-backend-b95957759-dw7gj","version":"1.0"}
+ 200
+23:21:09 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:10 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:11 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:12 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:13 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:14 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:15 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:16 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:17 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:18 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:19 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:20 {"hostname":"python-backend-b95957759-wptxj","version":"1.0"}
+ 200
+23:21:21 {"hostname":"python-backend-b95957759-wptxj","version":"1.0"}
+ 200
+23:21:22 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:21:23 {"hostname":"python-backend-b95957759-wptxj","version":"1.0"}
+ 200
+23:21:24 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+...
+```
+
+A logok alapján szépen látszik, hogy nem történt kimaradás. Ellenben amíg a másik konténer rekreálódott, a megmaradt `nbsng` konténer kezelte az összes requestet.
+
+---
+
+Ebben a feladatban a különbség az, hogy az nginx-ből csak 1 replica van, és egy single point of failure = ha meghal akkor a bejövő request nem fogja tudni elérni a python backend podjait.
+
+```console
+$ kubectl get pods -n c05xz5 -l app=nginx-frontend -o wide
+NAME                              READY   STATUS    RESTARTS   AGE   IP           NODE              NOMINATED NODE   READINESS GATES
+nginx-frontend-76c6598fcb-qhjfq   1/1     Running   0          8h    10.42.0.11   desktop-7pujmos   <none>           <none>
+
+$ kubectl delete pod nginx-frontend-76c6598fcb-qhjfq -n c05xz5
+pod "nginx-frontend-76c6598fcb-qhjfq" deleted from c05xz5 namespace
+```
+
+A logokból látszik a termination (régi pod `qhjfq`), és az új létrehozása (`9pj8p`).
+
+```console
+$ kubectl get pods -n c05xz5 -w
+NAME                              READY   STATUS    RESTARTS   AGE
+nginx-frontend-76c6598fcb-qhjfq   1/1     Running   0          8h
+python-backend-b95957759-dw7gj    1/1     Running   0          8h
+python-backend-b95957759-nbsng    1/1     Running   0          8h
+# ...
+nginx-frontend-76c6598fcb-qhjfq   1/1     Terminating         0          8h
+nginx-frontend-76c6598fcb-qhjfq   1/1     Terminating         0          8h
+nginx-frontend-76c6598fcb-9pj8p   0/1     Pending             0          0s
+nginx-frontend-76c6598fcb-9pj8p   0/1     Pending             0          0s
+nginx-frontend-76c6598fcb-9pj8p   0/1     ContainerCreating   0          0s
+nginx-frontend-76c6598fcb-qhjfq   0/1     Completed           0          8h
+nginx-frontend-76c6598fcb-9pj8p   0/1     ContainerCreating   0          0s
+nginx-frontend-76c6598fcb-9pj8p   1/1     Running             0          1s
+nginx-frontend-76c6598fcb-qhjfq   0/1     Completed           0          8h
+nginx-frontend-76c6598fcb-qhjfq   0/1     Completed           0          8h
+nginx-frontend-76c6598fcb-qhjfq   0/1     Completed           0          8h
+nginx-frontend-76c6598fcb-9pj8p   1/1     Running             0          62s
+```
+
+Az új konténer az elvártnak megfelelően működik.
+
+```console
+$ kubectl get pods -n c05xz5 -l app=nginx-frontend
+NAME                              READY   STATUS    RESTARTS   AGE
+nginx-frontend-76c6598fcb-9pj8p   1/1     Running   0          13s
+
+$ curl -s localhost:30033/api/message
+{"application":"Kubernetes homework","message":"Epic Python flask server!"}
+
+$ curl -s localhost:30033/api/info
+{"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+```
+
+A másodpercenkénti logokból azonban látszik, hogy volt egy darab request, ami failelt emiatt:
+
+```console
+$ while true; do echo "$(date +%T) $(curl -s --max-time 2 -w ' %{http_code}' localhost:30033/api/info)"; sleep 1; done
+# ...
+23:22:23 {"hostname":"python-backend-b95957759-wptxj","version":"1.0"}
+ 200
+23:22:24 {"hostname":"python-backend-b95957759-wptxj","version":"1.0"}
+ 200
+23:22:25 {"hostname":"python-backend-b95957759-wptxj","version":"1.0"}
+ 200
+23:22:26 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:22:27 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:22:28 {"hostname":"python-backend-b95957759-wptxj","version":"1.0"}
+ 200
+23:22:29 {"hostname":"python-backend-b95957759-wptxj","version":"1.0"}
+ 200
+23:22:30 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:22:31  000
+23:22:32 {"hostname":"python-backend-b95957759-wptxj","version":"1.0"}
+ 200
+23:22:33 {"hostname":"python-backend-b95957759-wptxj","version":"1.0"}
+ 200
+23:22:34 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:22:35 {"hostname":"python-backend-b95957759-wptxj","version":"1.0"}
+ 200
+23:22:36 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+ 200
+23:22:37 {"hostname":"python-backend-b95957759-wptxj","version":"1.0"}
+ 200
+23:22:38 {"hostname":"python-backend-b95957759-wptxj","version":"1.0"}
+ 200
+23:22:39 {"hostname":"python-backend-b95957759-wptxj","version":"1.0"}
+ 200
+23:22:40 {"hostname":"python-backend-b95957759-wptxj","version":"1.0"}
+ 200
+```
+
+A másodpercenként futtatott command 2 dolgot ad vissza: a response payloadot és a request status codeját. 23:22:31-kor nem volt payload és a status code 000 volt. Itt történt az nginx konténer leállítása. Ha az nginx vagy valamilyen szerver adott volna hibát, akkor ez a status code az valami értelmes érték lenne. Jelen esetben 000, ami arra utal, hogy a request nem ért el semmilyen szervert, és nem érkezett status code, mivel a NodePort servicenek nem volt endpointja. Nyilván vannak hiányosságai a shell commandnak, amivel teszteltem, így a pontos ok nem ismert, ez csak egy erős tipp.
+
+---
