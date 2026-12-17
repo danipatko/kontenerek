@@ -1,0 +1,164 @@
+# Konténerek feladat megajánlott jegyért
+
+# 2.2 Python Flask backend létrehozása
+
+A python app a `./python-app` könyvtárban van elhelyezve. A specifikáció alapján 2 futtatási módja van, amit az `APP_MODE` env variable-lel lehet állítani.
+
+### 2.2.1 `APP_MODE=server` tesztelése
+
+Ez az alapértelmezett, ha nincs megadva semmi akkor ebben a módban fog elindulni az app. Ezt először leteszteltem lokálisan, curl-lel kipróbáltam az endpointokat.
+
+#### Szerver elindítása linuxon
+
+```console
+$ python3 -m venv .venv
+
+$ source .venv/bin/activate
+
+$ python -m pip install -r requirements.txt
+Collecting flask==3.1.2 (from -r requirements.txt (line 1))
+  Downloading flask-3.1.2-py3-none-any.whl.metadata (3.2 kB)
+Collecting requests==2.32.5 (from -r requirements.txt (line 2))
+  Downloading requests-2.32.5-py3-none-any.whl.metadata (4.9 kB)
+Collecting blinker>=1.9.0 (from flask==3.1.2->-r requirements.txt (line 1))
+  Downloading blinker-1.9.0-py3-none-any.whl.metadata (1.6 kB)
+Collecting click>=8.1.3 (from flask==3.1.2->-r requirements.txt (line 1))
+  Downloading click-8.5.1-py3-none-any.whl.metadata (2.6 kB)
+Collecting itsdangerous>=2.2.0 (from flask==3.1.2->-r requirements.txt (line 1))
+  Downloading itsdangerous-2.2.0-py3-none-any.whl.metadata (1.9 kB)
+Collecting jinja2>=3.1.2 (from flask==3.1.2->-r requirements.txt (line 1))
+  Downloading jinja2-3.1.6-py3-none-any.whl.metadata (2.9 kB)
+Collecting markupsafe>=2.1.1 (from flask==3.1.2->-r requirements.txt (line 1))
+  Downloading markupsafe-3.0.4-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl.metadata (2.7 kB)
+Collecting werkzeug>=3.1.0 (from flask==3.1.2->-r requirements.txt (line 1))
+  Downloading werkzeug-3.1.9-py3-none-any.whl.metadata (4.1 kB)
+Collecting charset_normalizer<4,>=2 (from requests==2.32.5->-r requirements.txt (line 2))
+  Downloading charset_normalizer-3.5.3-cp314-cp314-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl.metadata (43 kB)
+Collecting idna<4,>=2.5 (from requests==2.32.5->-r requirements.txt (line 2))
+  Downloading idna-3.22-py3-none-any.whl.metadata (7.2 kB)
+Collecting urllib3<3,>=1.21.1 (from requests==2.32.5->-r requirements.txt (line 2))
+  Downloading urllib3-2.8.1-py3-none-any.whl.metadata (6.9 kB)
+Collecting certifi>=2017.4.17 (from requests==2.32.5->-r requirements.txt (line 2))
+  Downloading certifi-2026.11.20-py3-none-any.whl.metadata (2.5 kB)
+Downloading flask-3.1.2-py3-none-any.whl (103 kB)
+Downloading requests-2.32.5-py3-none-any.whl (64 kB)
+Downloading charset_normalizer-3.5.3-cp314-cp314-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl (257 kB)
+Downloading idna-3.22-py3-none-any.whl (70 kB)
+Downloading urllib3-2.8.1-py3-none-any.whl (137 kB)
+Downloading blinker-1.9.0-py3-none-any.whl (8.5 kB)
+Downloading certifi-2026.11.20-py3-none-any.whl (127 kB)
+Downloading click-8.5.1-py3-none-any.whl (126 kB)
+Downloading itsdangerous-2.2.0-py3-none-any.whl (16 kB)
+Downloading jinja2-3.1.6-py3-none-any.whl (134 kB)
+Downloading markupsafe-3.0.4-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl (23 kB)
+Downloading werkzeug-3.1.9-py3-none-any.whl (228 kB)
+Installing collected packages: urllib3, markupsafe, itsdangerous, idna, click, charset_normalizer, certifi, blinker, werkzeug, requests, jinja2, flask
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 12/12 [flask]]s]ormalizer]
+Successfully installed blinker-1.9.0 certifi-2026.11.20 charset_normalizer-3.5.3 click-8.5.1 flask-3.1.2 idna-3.22 itsdangerous-2.2.0 jinja2-3.1.6 markupsafe-3.0.4 requests-2.32.5 urllib3-2.8.1 werkzeug-3.1.9
+```
+
+Ezekkel a parancsokkal eddig csináltunk egy virtual environmentet a pythonnak, és telepítettük a függőségeket. Ugyanezeket a lépépseket fogjuk majd a Dockefile esetében végrehajtani. Nálam a `venv`-re azért van szükség, mert nélküle egy `externally-managed-environment` hibát kapnék archlinuxon, mivel az AUR csomagkezelőjében, a rendszercsomagokkal együtt vannak kezelve a python csomagok:
+
+```console
+$ pip install -r requirements.txt
+
+error: externally-managed-environment
+
+× This environment is externally managed
+╰─> To install Python packages system-wide, try 'pacman -S
+    python-xyz', where xyz is the package you are trying to
+    install.
+
+    If you wish to install a non-Arch-packaged Python package,
+    create a virtual environment using 'python -m venv path/to/venv'.
+    Then use path/to/venv/bin/python and path/to/venv/bin/pip.
+
+    If you wish to install a non-Arch packaged Python application,
+    it may be easiest to use 'pipx install xyz', which will manage a
+    virtual environment for you. Make sure you have python-pipx
+    installed via pacman.
+
+note: If you believe this is a mistake, please contact your Python installation or OS distribution provider. You can override this, at the risk of breaking your Python installation or OS, by passing --break-system-packages.
+hint: See PEP 668 for the detailed specification.
+```
+
+#### Szerver futtatása
+
+```console
+$ python app.py
+ * Serving Flask app 'server'
+ * Debug mode: off
+2026-12-17 12:55:39,012 INFO WARNING: This is a development server. Do not use it in a production deployment. Use a production WSGI server instead.
+ * Running on all addresses (0.0.0.0)
+ * Running on http://127.0.0.1:5000
+ * Running on http://172.25.27.181:5000
+2026-12-17 12:55:39,012 INFO Press CTRL+C to quit
+```
+
+Teszt `curl` parancsok:
+
+```console
+$ curl localhost:5000/api/info
+{"hostname":"DESKTOP-7PUJMOS","version":"1.0"}
+
+$ curl localhost:5000/api/message
+{"application":"Kubernetes homework","message":"Epic Python flask server!"}
+
+$ curl localhost:5000/api/compute
+{"calculation":"prime numbers","execution_time":1.0,"hostname":"DESKTOP-7PUJMOS","result":37050}
+
+$ curl -X GET "localhost:5000/api/compute?seconds=10"
+{"calculation":"prime numbers","execution_time":10.0,"hostname":"DESKTOP-7PUJMOS","result":164238}
+
+$ curl localhost:5000/health
+{"status":"ok"}
+```
+
+A `?seconds=10`-es query esetén valóban ennyi ideig tartott mire választ adott a szerver. A visszaadott számon is látható hogy jóval tovább tudta számolni a prímeket. A hozzájuk tartozó logok a szerverről:
+
+```console
+2026-12-17 12:56:09,633 INFO 127.0.0.1 - - [17/Dec/2026 12:56:09] "GET /api/info HTTP/1.1" 200 -
+2026-12-17 12:56:41,167 INFO 127.0.0.1 - - [17/Dec/2026 12:56:41] "GET /api/info HTTP/1.1" 200 -
+2026-12-17 12:57:20,129 INFO 127.0.0.1 - - [17/Dec/2026 12:57:20] "GET /api/message HTTP/1.1" 200 -
+2026-12-17 12:57:26,933 INFO 127.0.0.1 - - [17/Dec/2026 12:57:26] "GET /api/compute HTTP/1.1" 200 -
+2026-12-17 12:58:10,363 INFO 127.0.0.1 - - [17/Dec/2026 12:58:10] "GET /api/compute?seconds=10 HTTP/1.1" 200 -
+2026-12-17 12:58:36,591 INFO 127.0.0.1 - - [17/Dec/2026 12:58:36] "GET /api/health HTTP/1.1" 404 -
+2026-12-17 12:58:42,201 INFO 127.0.0.1 - - [17/Dec/2026 12:58:42] "GET /health HTTP/1.1" 200 -
+```
+
+### 2.2.2 `APP_MODE=load-generator` tesztelése
+
+A másik server instance még mindig fut. Nyitottam egy másik shellt és így indítottam el az applikációt.
+
+```console
+$ APP_MODE=load-generator BACKEND_URL=http://localhost:5000 REQUEST_INTERVAL=1 COMPUTE_DURATION=1 CONCURRENT_REQUESTS=10 python app.py
+
+2026-12-17 13:06:50,648 INFO Started with Config(backend_url='http://localhost:5000', request_interval=1.0, compute_duration=1.0, concurrent_requests=10)
+2026-12-17 13:06:51,716 INFO 200 {"calculation":"prime numbers","execution_time":1.0,"hostname":"DESKTOP-7PUJMOS","result":8767}
+2026-12-17 13:06:51,732 INFO 200 {"calculation":"prime numbers","execution_time":1.02,"hostname":"DESKTOP-7PUJMOS","result":8729}
+2026-12-17 13:06:51,743 INFO 200 {"calculation":"prime numbers","execution_time":1.02,"hostname":"DESKTOP-7PUJMOS","result":5518}
+2026-12-17 13:06:51,775 INFO 200 {"calculation":"prime numbers","execution_time":1.0,"hostname":"DESKTOP-7PUJMOS","result":10036}
+2026-12-17 13:06:51,775 INFO 200 {"calculation":"prime numbers","execution_time":1.01,"hostname":"DESKTOP-7PUJMOS","result":10619}
+# ... levágtam hogy ne legyen túl nagy a log
+2026-12-17 13:07:03,285 INFO 200 {"calculation":"prime numbers","execution_time":1.03,"hostname":"DESKTOP-7PUJMOS","result":7785}
+2026-12-17 13:07:03,307 INFO 200 {"calculation":"prime numbers","execution_time":1.02,"hostname":"DESKTOP-7PUJMOS","result":9570}
+2026-12-17 13:07:03,485 INFO 200 {"calculation":"prime numbers","execution_time":1.0,"hostname":"DESKTOP-7PUJMOS","result":8437}
+2026-12-17 13:07:03,666 INFO 200 {"calculation":"prime numbers","execution_time":1.03,"hostname":"DESKTOP-7PUJMOS","result":10644}
+2026-12-17 13:07:03,693 INFO 200 {"calculation":"prime numbers","execution_time":1.0,"hostname":"DESKTOP-7PUJMOS","result":14175}
+2026-12-17 13:07:03,697 INFO 200 {"calculation":"prime numbers","execution_time":1.0,"hostname":"DESKTOP-7PUJMOS","result":14743}
+```
+
+A load balancernek 4 env variable-re van szüksége:
+
+```env
+# futtatási mód
+APP_MODE=load-generator
+# hova küldje a requesteket
+BACKEND_URL=http://localhost:5000
+# mennyi időnként küldjön egy szálon egy requestet
+REQUEST_INTERVAL=1
+# mennyire állítsa a seconds paramétert egy requestben (másodperc)
+COMPUTE_DURATION=1
+# egyidejűleg hány kérést küldjön a szervernek
+CONCURRENT_REQUESTS=10
+```
