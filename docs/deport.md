@@ -162,3 +162,111 @@ COMPUTE_DURATION=1
 # egyidejűleg hány kérést küldjön a szervernek
 CONCURRENT_REQUESTS=10
 ```
+
+---
+
+### 2.3 Docker image létrehozása
+
+`python-app/Dockerfile`, teszt build lokálisan:
+
+### docker build -t python-app ./python-app
+
+```console
+$ docker build -t python-app ./python-app
+[+] Building 0.0s (0/1)                                                                                                                                                         docker:default
+[+] Building 0.2s (1/2)                                                                                                                                                         docker:default
+ => [internal] load build definition from Dockerfile                                                                                                                                      0.0s
+ => => transferring dockerfile: 277B                                                                                                                                                      0.0s
+ => [internal] load metadata for docker.io/library/python:3.12-slim                                                                                                                       0.2s
+[+] Building 0.3s (1/2)                                                                                                                                                         docker:default
+ => [internal] load build definition from Dockerfile                                                                                                                                      0.0s
+ => => transferring dockerfile: 277B                                                                                                                                                      0.0s
+ => [internal] load metadata for docker.io/library/python:3.12-slim                                                                                                                       0.3s
+[+] Building 0.5s (1/2)                                                                                                                                                         docker:default
+ => [internal] load build definition from Dockerfile                                                                                                                                      0.0s
+ => => transferring dockerfile: 277B                                                                                                                                                      0.0s
+ => [internal] load metadata for docker.io/library/python:3.12-slim                                                                                                                       0.5s
+[+] Building 0.6s (1/2)                                                                                                                                                         docker:default
+ => [internal] load build definition from Dockerfile                                                                                                                                      0.0s
+ => => transferring dockerfile: 277B                                                                                                                                                      0.0s
+ => [internal] load metadata for docker.io/library/python:3.12-slim                                                                                                                       0.6s
+[+] Building 0.8s (1/2)                                                                                                                                                         docker:default
+ => [internal] load build definition from Dockerfile                                                                                                                                      0.0s
+ => => transferring dockerfile: 277B                                                                                                                                                      0.0s
+ => [internal] load metadata for docker.io/library/python:3.12-slim                                                                                                                       0.8s
+[+] Building 0.9s (2/2)                                                                                                                                                         docker:default
+ => [internal] load build definition from Dockerfile                                                                                                                                      0.0s
+ => => transferring dockerfile: 277B                                                                                                                                                      0.0s
+ => [internal] load metadata for docker.io/library/python:3.12-slim                                                                                                                       0.9s
+[+] Building 1.0s (4/9)                                                                                                                                                         docker:default
+ => [internal] load build definition from Dockerfile                                                                                                                                      0.0s
+ => => transferring dockerfile: 277B                                                                                                                                                      0.0s
+ => [internal] load metadata for docker.io/library/python:3.12-slim                                                                                                                       0.9s
+ => [internal] load .dockerignore                                                                                                                                                         0.0s
+ => => transferring context: 4.99kB                                                                                                                                                       0.0s
+ => [1/5] FROM docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016                                                                 0.0s
+ => => resolve docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016                                                                 0.0s
+ => [internal] load build context                                                                                                                                                         0.1s
+ => => transferring context: 26B                                                                                                                                                          0.1s
+[+] Building 1.1s (10/10)                                                                                                                                                       docker:default
+ => [internal] load build definition from Dockerfile                                                                                                                                      0.0s
+ => => transferring dockerfile: 277B                                                                                                                                                      0.0s
+ => [internal] load metadata for docker.io/library/python:3.12-slim                                                                                                                       0.9s
+ => [internal] load .dockerignore                                                                                                                                                         0.0s
+ => => transferring context: 4.99kB                                                                                                                                                       0.0s
+ => [1/5] FROM docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016                                                                 0.0s
+ => => resolve docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016                                                                 0.0s
+ => [internal] load build context                                                                                                                                                         0.1s
+ => => transferring context: 158B                                                                                                                                                         0.1s
+ => CACHED [2/5] WORKDIR /app                                                                                                                                                             0.0s
+ => CACHED [3/5] COPY requirements.txt .                                                                                                                                                  0.0s
+ => CACHED [4/5] RUN pip install --no-cache-dir -r requirements.txt                                                                                                                       0.0s
+ => CACHED [5/5] COPY *.py .                                                                                                                                                              0.0s
+ => exporting to image                                                                                                                                                                    0.1s
+ => => exporting layers                                                                                                                                                                   0.0s
+ => => exporting manifest sha256:9f238d2a2f5dfd05a2a8d9cc98db01e7a003e4913c303b0f7e6a477ed9c9b046                                                                                         0.0s
+ => => exporting config sha256:a3e8d61964f629295dd5beace357cbaeb65ff39367ed83faae5eeec475bf077a                                                                                           0.0s
+ => => exporting attestation manifest sha256:c32b3f3d18c4407f9b855e280cd1b0139d65e9b3f5d76368342124f70e81f88d                                                                             0.0s
+ => => exporting manifest list sha256:a6db87db19b099c13bd856e18897a23553ca053443ca431aab7726382cd3e313                                                                                    0.0s
+ => => naming to docker.io/library/python-app:latest                                                                                                                                      0.0s
+ => => unpacking to docker.io/library/python-app:latest                                                                                                                                   0.0s
+[+] Building 1.2s (10/10) FINISHED                                                                                                                                              docker:default
+ => [internal] load build definition from Dockerfile                                                                                                                                      0.0s
+ => => transferring dockerfile: 277B                                                                                                                                                      0.0s
+ => [internal] load metadata for docker.io/library/python:3.12-slim                                                                                                                       0.9s
+ => [internal] load .dockerignore                                                                                                                                                         0.0s
+ => => transferring context: 4.99kB                                                                                                                                                       0.0s
+ => [1/5] FROM docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016                                                                 0.0s
+ => => resolve docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016                                                                 0.0s
+ => [internal] load build context                                                                                                                                                         0.1s
+ => => transferring context: 158B                                                                                                                                                         0.1s
+ => CACHED [2/5] WORKDIR /app                                                                                                                                                             0.0s
+ => CACHED [3/5] COPY requirements.txt .                                                                                                                                                  0.0s
+ => CACHED [4/5] RUN pip install --no-cache-dir -r requirements.txt                                                                                                                       0.0s
+ => CACHED [5/5] COPY *.py .                                                                                                                                                              0.0s
+ => exporting to image                                                                                                                                                                    0.1s
+ => => exporting layers                                                                                                                                                                   0.0s
+ => => exporting manifest sha256:9f238d2a2f5dfd05a2a8d9cc98db01e7a003e4913c303b0f7e6a477ed9c9b046                                                                                         0.0s
+ => => exporting config sha256:a3e8d61964f629295dd5beace357cbaeb65ff39367ed83faae5eeec475bf077a                                                                                           0.0s
+ => => exporting attestation manifest sha256:c32b3f3d18c4407f9b855e280cd1b0139d65e9b3f5d76368342124f70e81f88d                                                                             0.0s
+ => => exporting manifest list sha256:a6db87db19b099c13bd856e18897a23553ca053443ca431aab7726382cd3e313                                                                                    0.0s
+ => => naming to docker.io/library/python-app:latest                                                                                                                                      0.0s
+ => => unpacking to docker.io/library/python-app:latest                                                                                                                                   0.0s
+```
+
+Futtatás, néhány request, minden működik.
+
+```console
+$ docker run --rm -p 5000:5000 python-app
+ * Serving Flask app 'server'
+ * Debug mode: off
+2026-12-17 12:48:05,903 INFO WARNING: This is a development server. Do not use it in a production deployment. Use a production WSGI server instead.
+ * Running on all addresses (0.0.0.0)
+ * Running on http://127.0.0.1:5000
+ * Running on http://172.17.0.2:5000
+2026-12-17 12:48:05,903 INFO Press CTRL+C to quit
+2026-12-17 12:48:16,736 INFO 172.17.0.1 - - [17/Dec/2026 12:48:16] "GET /health HTTP/1.1" 200 -
+2026-12-17 12:48:24,582 INFO 172.17.0.1 - - [17/Dec/2026 12:48:24] "GET /api/info HTTP/1.1" 200 -
+2026-12-17 12:48:26,591 INFO 172.17.0.1 - - [17/Dec/2026 12:48:26] "GET /api/message HTTP/1.1" 200 -
+2026-12-17 12:48:54,898 INFO 172.17.0.1 - - [17/Dec/2026 12:48:54] "GET /api/compute?seconds=10 HTTP/1.1" 200 -
+```
