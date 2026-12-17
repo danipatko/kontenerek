@@ -165,11 +165,9 @@ CONCURRENT_REQUESTS=10
 
 ---
 
-### 2.3 Docker image létrehozása
+## 2.3 Docker image létrehozása
 
-`python-app/Dockerfile`, teszt build lokálisan:
-
-### docker build -t python-app ./python-app
+Deklaráció `python-app/Dockerfile`, teszt build lokálisan:
 
 ```console
 $ docker build -t python-app ./python-app
@@ -270,3 +268,49 @@ $ docker run --rm -p 5000:5000 python-app
 2026-12-17 12:48:26,591 INFO 172.17.0.1 - - [17/Dec/2026 12:48:26] "GET /api/message HTTP/1.1" 200 -
 2026-12-17 12:48:54,898 INFO 172.17.0.1 - - [17/Dec/2026 12:48:54] "GET /api/compute?seconds=10 HTTP/1.1" 200 -
 ```
+
+## 2.4 Nginx frontend
+
+A konfiguráció és sample index.html az `nginx/` mappában található.
+
+Közös network létrehozása az nginx és python app számára:
+
+```console
+$ docker network create testbench
+aa229608549ffd58ca6bf8d05642b24222570e841c03be7aa1f18ef123ee9b40
+```
+
+Mindkét konténer elindítása. Az nginx configban az upstream port megegyezik a Dockerfile által expose-olt 5000-rel.
+
+```console
+$ docker run -d --name python-backend --network testbench python-app
+9eacacbb9d54d1790dab97dab37ceba2ceb1b5a4a5ecc8eae1916bbaefdf19c2
+
+$ docker run -d --name nginx-frontend --network testbench -p 8080:80 -v "$PWD/nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro" -v "$PWD/nginx/index.html:/usr/share/nginx/html/index.html:ro" nginx:alpine
+fe7830bc475ab9009a882ffaa966d724d91e3ad208bd4412f532a9ee0d2c9a50
+```
+
+Tesztelés:
+
+```console
+$ curl -i http://localhost:8080/api/info
+HTTP/1.1 200 OK
+Server: nginx/1.31.10
+Date: Thu, 17 Dec 2026 13:14:55 GMT
+Content-Type: application/json
+Content-Length: 44
+Connection: keep-alive
+
+{"hostname":"9eacacbb9d54","version":"1.0"}
+
+$ curl  http://localhost:8080/health
+{"status":"ok"}
+
+$ curl http://localhost:8080/api/message
+{"application":"Kubernetes homework","message":"Epic Python flask server!"}
+
+$ curl "localhost:8080/api/compute?seconds=10"
+{"calculation":"prime numbers","execution_time":10.0,"hostname":"9eacacbb9d54","result":121615}
+```
+
+# 3.1 Python
