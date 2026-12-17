@@ -313,4 +313,93 @@ $ curl "localhost:8080/api/compute?seconds=10"
 {"calculation":"prime numbers","execution_time":10.0,"hostname":"9eacacbb9d54","result":121615}
 ```
 
-# 3.1 Python
+# 3.1 Kubernetes deployment
+
+> A labor elkészítéséhez csináltam egy kis terminál utility-t. A lényege, hogy fel tudja venni a parancsokat és kimeneteiket amiket lefuttatok, majd kilépéskor ki tudom választani, hogy mely parancsokat exportáljam a jegyzőkönybe. Ennek használatához egy kis lokális k3s telepítményt használok WSL-en belül, így még az éles klaszterre telepítés előtt ki tudok próbálni minden konfigurációt. Ha minden jól megy a labor végére csak átmásolom a repo fájljait a klaszterre és ugyanúgy működni fog, mint itt. Remélem ez a megközelítés nem okoz problémát az értékelésben.
+
+Először bemásolom a `python-app` image-t a k3s store-jába.
+
+```console
+$ docker save python-app | sudo k3s ctr images import -
+docker.io/library/python app:latest     	saved
+application/vnd.oci.image.index.v1+json sha256:5b4112d70a2129104a53cae6cb7b888d61ad4c4074d5c13c018a059166a4d71c
+Importing	elapsed: 6.5 s	total:   0.0 B	(0.0 B/s)
+```
+
+Az nginx configban és a deploymentben megváltoztattam a backend portját `6767`-re (RandomPort-1 helyett).
+Namespace létrehozása:
+
+```console
+$ kubectl apply -f k8s/namespace.yaml
+namespace/c05xz5 created
+```
+
+Deployment indítása:
+
+```console
+$ kubectl apply -f k8s/
+configmap/load-generator-config created
+namespace/c05xz5 unchanged
+configmap/nginx-config created
+deployment.apps/nginx-frontend created
+service/nginx-frontend created
+deployment.apps/python-backend created
+service/python-backend created
+```
+
+Ezután egy fél percem belül szépen felállt minden:
+
+```console
+$ kubectl rollout status deployment/nginx-frontend -n c05xz5
+deployment "nginx-frontend" successfully rolled out
+
+$ kubectl rollout status deployment/python-backend -n c05xz5
+deployment "python-backend" successfully rolled out
+
+$ kubectl get all,configmap -n c05xz5
+NAME                                  READY   STATUS    RESTARTS   AGE
+pod/nginx-frontend-76c6598fcb-qhjfq   1/1     Running   0          2m44s
+pod/python-backend-b95957759-dw7gj    1/1     Running   0          24s
+pod/python-backend-b95957759-nbsng    1/1     Running   0          18s
+
+NAME                     TYPE        CLUSTER-IP     EXTERNAL-IP   PORT(S)        AGE
+service/nginx-frontend   NodePort    10.43.71.195   <none>        80:30033/TCP   2m44s
+service/python-backend   ClusterIP   10.43.2.222    <none>        6767/TCP       2m44s
+
+NAME                             READY   UP-TO-DATE   AVAILABLE   AGE
+deployment.apps/nginx-frontend   1/1     1            1           2m44s
+deployment.apps/python-backend   2/2     2            2           2m44s
+
+NAME                                        DESIRED   CURRENT   READY   AGE
+replicaset.apps/nginx-frontend-76c6598fcb   1         1         1       2m44s
+replicaset.apps/python-backend-6b87849675   0         0         0       2m44s
+replicaset.apps/python-backend-b95957759    2         2         2       24s
+
+NAME                              DATA   AGE
+configmap/kube-root-ca.crt        1      2m49s
+configmap/load-generator-config   4      2m44s
+configmap/nginx-config            2      2m44s
+```
+
+A NodePortnak a `30033`-at választottam (kubernetes dokumentáció alapján 30000 és 32767 között kell lennie).
+
+```console
+$ curl localhost:30033/health
+{"status":"ok"}
+
+$ curl localhost:30033/api/message
+{"application":"Kubernetes homework","message":"Epic Python flask server!"}
+
+$ curl localhost:30033/api/info
+{"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
+
+$ curl "localhost:30033/api/compute?seconds=5"
+{"calculation":"prime numbers","execution_time":5.0,"hostname":"python-backend-b95957759-dw7gj","result":48818}
+
+$ kubectl top pods -n c05xz5
+
+NAME                              CPU(cores)   MEMORY(bytes)
+nginx-frontend-76c6598fcb-qhjfq   1m           13Mi
+python-backend-b95957759-dw7gj    147m         27Mi
+python-backend-b95957759-nbsng    1m           27Mi
+```

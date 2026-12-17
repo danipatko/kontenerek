@@ -1,0 +1,99 @@
+# Generated from nginx/nginx.conf and nginx/index.html. Regenerate after editing them:
+#   kubectl create configmap nginx-config -n c05xz5 --from-file=nginx/nginx.conf --from-file=nginx/index.html --dry-run=client -o yaml > k8s/nginx-configmap.yaml
+apiVersion: v1
+data:
+    index.html: |
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>Kubernetes homework</title>
+          <style>
+            body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem; color: #1d1d1f; }
+            h1 { margin-bottom: .25rem; }
+            p.sub { margin-top: 0; color: #555; }
+            .actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: 1.5rem 0; }
+            button { font: inherit; padding: .5rem 1rem; border: 1px solid #0b5cad; background: #0b5cad; color: #fff; border-radius: 6px; cursor: pointer; }
+            button:disabled { opacity: .6; cursor: wait; }
+            input { font: inherit; width: 4rem; padding: .45rem; }
+            pre { background: #f4f4f6; padding: 1rem; border-radius: 6px; min-height: 3rem; white-space: pre-wrap; }
+          </style>
+        </head>
+        <body>
+          <h1>Kubernetes homework</h1>
+          <p class="sub">Nginx frontend &rarr; Python backend</p>
+
+          <div class="actions">
+            <button data-url="/api/message">Get message</button>
+            <button data-url="/api/info">Get backend info</button>
+            <button id="compute">Run computation</button>
+            <label>for <input id="seconds" type="number" min="0" max="15" value="5"> s</label>
+          </div>
+
+          <pre id="output">Click a button to call the backend.</pre>
+
+          <script>
+            const output = document.getElementById("output");
+            const buttons = document.querySelectorAll("button");
+
+            async function call(url) {
+              buttons.forEach(b => b.disabled = true);
+              output.textContent = "GET " + url + " ...";
+              try {
+                const response = await fetch(url);
+                const body = await response.text();
+                let text = body;
+                try { text = JSON.stringify(JSON.parse(body), null, 2); } catch (_) {}
+                output.textContent = "GET " + url + " -> " + response.status + "\n\n" + text;
+              } catch (error) {
+                output.textContent = "GET " + url + " failed: " + error;
+              } finally {
+                buttons.forEach(b => b.disabled = false);
+              }
+            }
+
+            document.querySelectorAll("button[data-url]").forEach(b =>
+              b.addEventListener("click", () => call(b.dataset.url)));
+            document.getElementById("compute").addEventListener("click", () =>
+              call("/api/compute?seconds=" + encodeURIComponent(document.getElementById("seconds").value)));
+          </script>
+        </body>
+        </html>
+
+    nginx.conf: |
+        upstream python_backend {
+            # server python-backend:5000;
+            server python-backend:6767;
+        }
+
+        server {
+            listen 80;
+            server_name _;
+
+            root /usr/share/nginx/html;
+            index index.html;
+
+            location = / {
+                try_files /index.html =404;
+            }
+
+            location /api/ {
+                proxy_pass http://python_backend;
+
+                proxy_set_header Host $host;
+                proxy_set_header X-Real-IP $remote_addr;
+                proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+
+                proxy_read_timeout 30s; # can run for 15s too
+            }
+
+            location = /health {
+                proxy_pass http://python_backend;
+            }
+        }
+
+kind: ConfigMap
+metadata:
+    name: nginx-config
+    namespace: c05xz5

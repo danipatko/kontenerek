@@ -1,0 +1,51 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+    name: nginx-frontend
+    namespace: c05xz5
+    labels:
+        app: nginx-frontend
+spec:
+    replicas: 1
+    selector:
+        matchLabels:
+            app: nginx-frontend
+    template:
+        metadata:
+            labels:
+                app: nginx-frontend
+        spec:
+            containers:
+                - name: nginx
+                  image: nginx:stable
+                  ports:
+                      - name: http
+                        containerPort: 80
+                  volumeMounts:
+                      - name: nginx-config
+                        mountPath: /etc/nginx/conf.d
+                        readOnly: true
+                      - name: nginx-html
+                        mountPath: /usr/share/nginx/html
+                        readOnly: true
+                  resources:
+                      requests:
+                          cpu: 50m
+                          memory: 64Mi
+                      limits:
+                          cpu: 250m
+                          memory: 128Mi
+            volumes:
+                # Both volumes come from the same ConfigMap: the image is never rebuilt.
+                - name: nginx-config
+                  configMap:
+                      name: nginx-config
+                      items:
+                          - key: nginx.conf
+                            path: default.conf
+                - name: nginx-html
+                  configMap:
+                      name: nginx-config
+                      items:
+                          - key: index.html
+                            path: index.html
