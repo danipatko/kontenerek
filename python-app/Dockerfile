@@ -8,6 +8,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY *.py .
 
+ENV APP_MODE=server
+
+USER nobody
 EXPOSE 5000
 
 STOPSIGNAL SIGINT
