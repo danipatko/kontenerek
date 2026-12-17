@@ -1,0 +1,495 @@
+#!/usr/bin/env python3
+"""labrec: record shell commands and their output, pick some, export to Markdown."""
+import argparse
+import base64
+import curses
+import fcntl
+import json
+import locale
+import os
+import pty
+import re
+import select
+import shutil
+import signal
+import sys
+import tempfile
+import termios
+import time
+import tty
+from pathlib import Path
+
+# ---------------------------------------------------------------- store
+
+SESSION_NAME = re.compile(r"^[\w.-]+$")
+
+
+class Session:
+    """One recording: <name>.jsonl (commands, append-only) + <name>.pick.json (selection)."""
+
+    def __init__(self, name):
+        if not SESSION_NAME.match(name):
+            sys.exit(f"labrec: bad session name {name!r} (use letters, digits, . _ -)")
+        base = Path(os.environ.get("LABREC_DIR") or Path.home() / ".local/share/labrec")
+        base.mkdir(parents=True, exist_ok=True)
+        self.name = name
+        self.log_path = base / f"{name}.jsonl"
+        self.pick_path = base / f"{name}.pick.json"
+
+    def records(self):
+        if not self.log_path.exists():
+            return []
+        with self.log_path.open(encoding="utf-8") as f:
+            return [json.loads(line) for line in f if line.strip()]
+
+    def append(self, cmd, exit_code, cwd, out):
+        record = {"id": len(self.records()) + 1, "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                  "exit": exit_code, "cwd": cwd, "cmd": cmd,
+                  "out": out.decode("utf-8", errors="replace")}
+        with self.log_path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    def picks(self):
+        if not self.pick_path.exists():
+            return []
+        return json.loads(self.pick_path.read_text(encoding="utf-8"))
+
+    def save_picks(self, picks):
+        tmp = self.pick_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(picks, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, self.pick_path)
+
+    def picked_records(self):
+        by_id = {r["id"]: r for r in self.records()}
+        return [(by_id[p["id"]], p) for p in self.picks() if p["id"] in by_id]
+
+
+# ---------------------------------------------------------------- record
+
+MARK = b"\x1b]6973;"  # private OSC sequence the shell hooks print; terminals ignore it
+
+BASH_RC = r"""
+[ -f ~/.bashrc ] && . ~/.bashrc
+unset HISTCONTROL HISTIGNORE
+export PAGER=cat GIT_PAGER=cat
+__labrec_hist() {
+  local l; l=$(HISTTIMEFORMAT= builtin history 1)
+  l=${l#"${l%%[! ]*}"}; __labrec_num=${l%%[!0-9]*}
+  l=${l#"$__labrec_num"}; l=${l#\*}; l=${l# }; __labrec_cmd=${l# }
+}
+__labrec_hist; __labrec_last=$__labrec_num
+__labrec_end() {
+  local ec=$?
+  __labrec_hist
+  if [ "$__labrec_num" != "$__labrec_last" ]; then
+    __labrec_last=$__labrec_num
+    printf '\033]6973;E;%s;%s;%s\007' "$ec" \
+      "$(printf %s "$__labrec_cmd" | base64 -w0)" "$(printf %s "$PWD" | base64 -w0)"
+  fi
+  return $ec
+}
+PROMPT_COMMAND="__labrec_end${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+PS0="${PS0}"'\e]6973;S\a'
+PS1="[rec] $PS1"
+"""
+
+ZSH_ENV = r"""
+ZDOTDIR=$LABREC_ZDOTDIR
+[[ -f $ZDOTDIR/.zshenv ]] && source $ZDOTDIR/.zshenv
+LABREC_ZDOTDIR=$ZDOTDIR
+ZDOTDIR=__TMP__
+"""
+
+ZSH_RC = r"""
+ZDOTDIR=$LABREC_ZDOTDIR
+[[ -f $ZDOTDIR/.zshrc ]] && source $ZDOTDIR/.zshrc
+export PAGER=cat GIT_PAGER=cat
+autoload -Uz add-zsh-hook
+typeset -g __labrec_cmd= __labrec_on=
+__labrec_preexec() { __labrec_cmd=$1; __labrec_on=1; printf '\033]6973;S\007' }
+__labrec_precmd() {
+  local ec=$?
+  if [[ -n $__labrec_on ]]; then
+    printf '\033]6973;E;%s;%s;%s\007' $ec \
+      "$(print -rn -- $__labrec_cmd | base64 -w0)" "$(print -rn -- $PWD | base64 -w0)"
+  fi
+  __labrec_on=
+  return $ec
+}
+add-zsh-hook preexec __labrec_preexec
+# run first, so other hooks cannot change $? before we read it
+precmd_functions=(__labrec_precmd ${precmd_functions:#__labrec_precmd})
+PROMPT="[rec] $PROMPT"
+"""
+
+
+def bash_command(tmp):
+    rc = Path(tmp) / "bashrc"
+    rc.write_text(BASH_RC)
+    return ["bash", "--rcfile", str(rc), "-i"], {}
+
+
+def zsh_command(tmp):
+    (Path(tmp) / ".zshenv").write_text(ZSH_ENV.replace("__TMP__", tmp))
+    (Path(tmp) / ".zshrc").write_text(ZSH_RC)
+    real = os.environ.get("ZDOTDIR") or str(Path.home())
+    return ["zsh", "-i"], {"ZDOTDIR": tmp, "LABREC_ZDOTDIR": real}
+
+
+SHELLS = {"bash": bash_command, "zsh": zsh_command}
+
+
+class MarkerStream:
+    """Removes the hook markers from pty output and cuts the output into commands."""
+
+    def __init__(self, session):
+        self.session = session
+        self.pending = b""
+        self.output = None  # bytearray while a command runs
+
+    def feed(self, data):
+        """Return the bytes to show on the real terminal."""
+        buf, self.pending, shown = self.pending + data, b"", bytearray()
+        while True:
+            start = buf.find(MARK)
+            if start < 0:
+                cut = len(buf) - partial_mark_length(buf)
+                self.pending = buf[cut:]
+                return self._show(buf[:cut], shown)
+            end = buf.find(b"\x07", start)
+            if end < 0:
+                self.pending = buf[start:]
+                return self._show(buf[:start], shown)
+            self._show(buf[:start], shown)
+            self._marker(buf[start + len(MARK):end])
+            buf = buf[end + 1:]
+
+    def _show(self, data, shown):
+        shown += data
+        if self.output is not None:
+            self.output += data
+        return bytes(shown)
+
+    def _marker(self, body):
+        if body == b"S":
+            self.output = bytearray()
+            return
+        parts = body.split(b";")
+        if parts[0] != b"E" or len(parts) != 4 or self.output is None:
+            return
+        cmd, cwd = (base64.b64decode(p).decode("utf-8", "replace") for p in parts[2:])
+        self.session.append(cmd, int(parts[1] or 0), cwd, bytes(self.output))
+        self.output = None
+
+
+def partial_mark_length(buf):
+    """Length of a buffer tail that may be the start of a marker split across reads."""
+    for n in range(min(len(MARK) - 1, len(buf)), 0, -1):
+        if MARK.startswith(buf[-n:]):
+            return n
+    return 0
+
+
+def write_all(fd, data):
+    while data:
+        data = data[os.write(fd, data):]
+
+
+def copy_window_size(pty_fd):
+    if os.isatty(0):
+        fcntl.ioctl(pty_fd, termios.TIOCSWINSZ, fcntl.ioctl(0, termios.TIOCGWINSZ, b"\0" * 8))
+
+
+def relay(pty_fd, stream):
+    """Copy keys to the shell and shell output to the screen until the shell exits."""
+    while True:
+        ready, _, _ = select.select([0, pty_fd], [], [])
+        if pty_fd in ready:
+            try:
+                data = os.read(pty_fd, 65536)
+            except OSError:  # EIO: shell exited
+                return
+            if not data:
+                return
+            write_all(1, stream.feed(data))
+        if 0 in ready:
+            write_all(pty_fd, os.read(0, 4096))
+
+
+def start(session, shell):
+    if os.environ.get("LABREC_SESSION"):
+        sys.exit(f"labrec: already recording session {os.environ['LABREC_SESSION']!r}")
+    tmp = tempfile.mkdtemp(prefix="labrec-")
+    argv, extra_env = SHELLS[shell](tmp)
+    env = dict(os.environ, LABREC_SESSION=session.name, **extra_env)
+    print(f"labrec: recording to {session.log_path}. Type 'exit' to stop.")
+    pid, pty_fd = pty.fork()
+    if pid == 0:
+        os.execvpe(argv[0], argv, env)
+    copy_window_size(pty_fd)
+    signal.signal(signal.SIGWINCH, lambda *_: copy_window_size(pty_fd))
+    saved = termios.tcgetattr(0) if os.isatty(0) else None
+    try:
+        if saved:
+            tty.setraw(0)
+        relay(pty_fd, MarkerStream(session))
+    finally:
+        if saved:
+            termios.tcsetattr(0, termios.TCSAFLUSH, saved)
+        shutil.rmtree(tmp, ignore_errors=True)
+    _, status = os.waitpid(pid, 0)
+    print(f"labrec: stopped. {len(session.records())} commands in session {session.name!r}.")
+    return os.waitstatus_to_exitcode(status) if hasattr(os, "waitstatus_to_exitcode") else 0
+
+
+# ---------------------------------------------------------------- render
+
+ALT_SCREEN = re.compile(r"\x1b\[\?(1049|1047|47)h")
+TOKEN = re.compile(
+    r"(\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"      # OSC
+    r"|\x1b\[[0-?]*[ -/]*[@-~]"                 # CSI
+    r"|\x1b[()][0-9A-Za-z]"                     # charset
+    r"|\x1b.?"                                  # other ESC
+    r"|[\r\b])")
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+FULLSCREEN_NOTE = "(full-screen program: output not recorded)"
+
+
+def render(raw):
+    """Turn raw terminal output into the plain text the screen showed."""
+    if ALT_SCREEN.search(raw):
+        return FULLSCREEN_NOTE
+    lines = raw.replace("\r\n", "\n").split("\n")
+    text = "\n".join(render_line(line).rstrip() for line in lines)
+    return text.strip("\n")
+
+
+def render_line(line):
+    cells, col = [], 0
+    for token in TOKEN.split(line):
+        if token == "\r":
+            col = 0
+        elif token == "\b":
+            col = max(0, col - 1)
+        elif token in ("\x1b[K", "\x1b[0K"):
+            del cells[col:]
+        elif token.startswith("\x1b"):
+            continue
+        else:
+            for ch in CONTROL.sub("", token):
+                cells[col:col + 1] = [ch]
+                col += 1
+    return "".join(cells)
+
+
+# ---------------------------------------------------------------- export
+
+def fence(text):
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    return "`" * max(3, longest + 1)
+
+
+def first_line(text):
+    return text.strip().split("\n")[0]
+
+
+def markdown_section(record, pick):
+    body = f"$ {record['cmd']}\n{render(record['out'])}".rstrip()
+    mark = fence(body)
+    parts = ["### " + (pick.get("title") or first_line(record["cmd"]))]
+    if pick.get("note"):
+        parts.append(pick["note"])
+    parts.append(f"{mark}console\n{body}\n{mark}")
+    if record["exit"] != 0:
+        parts.append(f"_exit code {record['exit']}_")
+    return "\n\n".join(parts) + "\n"
+
+
+def markdown(items):
+    return "\n".join(markdown_section(record, pick) for record, pick in items)
+
+
+def export(session, everything, out_path):
+    items = [(r, {}) for r in session.records()] if everything else session.picked_records()
+    text = markdown(items)
+    if out_path:
+        Path(out_path).write_text(text, encoding="utf-8")
+        print(f"labrec: wrote {len(items)} commands to {out_path}", file=sys.stderr)
+        return
+    sys.stdout.write(text)
+
+
+def list_records(session):
+    for r in session.records():
+        print(f"{r['id']:>4}  {r['time'][11:]}  {r['exit']:>3}  {first_line(r['cmd'])}")
+
+
+# ---------------------------------------------------------------- pick
+
+HELP = "spc pick  t title  n note  J/K order  PgUp/PgDn scroll  e export  q quit"
+
+
+class Picker:
+    def __init__(self, session):
+        self.session = session
+        self.records = session.records()
+        known = {r["id"] for r in self.records}
+        self.picks = [p for p in session.picks() if p["id"] in known]
+        self.row, self.top, self.preview_top = 0, 0, 0
+        self.status = HELP
+        self.rendered = {}
+        self.keys = {
+            ord(" "): self.toggle, ord("t"): lambda: self.edit("title"),
+            ord("n"): lambda: self.edit("note"), ord("J"): lambda: self.reorder(1),
+            ord("K"): lambda: self.reorder(-1), ord("e"): self.export,
+            curses.KEY_UP: lambda: self.move(-1), ord("k"): lambda: self.move(-1),
+            curses.KEY_DOWN: lambda: self.move(1), ord("j"): lambda: self.move(1),
+            curses.KEY_NPAGE: lambda: self.scroll(10), curses.KEY_PPAGE: lambda: self.scroll(-10),
+        }
+
+    def run(self, screen):
+        curses.curs_set(0)
+        while self.records:
+            self.draw(screen)
+            key = screen.getch()
+            if key == ord("q"):
+                return
+            self.status = HELP
+            self.keys.get(key, lambda: None)()
+
+    # --- state
+
+    def current(self):
+        return self.records[self.row]
+
+    def pick_index(self, record_id):
+        return next((i for i, p in enumerate(self.picks) if p["id"] == record_id), None)
+
+    def move(self, step):
+        self.row = min(max(self.row + step, 0), len(self.records) - 1)
+        self.preview_top = 0
+
+    def scroll(self, step):
+        self.preview_top = max(0, self.preview_top + step)
+
+    def toggle(self):
+        i = self.pick_index(self.current()["id"])
+        if i is None:
+            self.picks.append({"id": self.current()["id"], "title": "", "note": ""})
+        else:
+            del self.picks[i]
+        self.session.save_picks(self.picks)
+
+    def reorder(self, step):
+        i = self.pick_index(self.current()["id"])
+        if i is None or not 0 <= i + step < len(self.picks):
+            return
+        self.picks[i], self.picks[i + step] = self.picks[i + step], self.picks[i]
+        self.session.save_picks(self.picks)
+
+    def edit(self, field):
+        i = self.pick_index(self.current()["id"])
+        if i is None:
+            self.status = "pick the command first (space)"
+            return
+        value = self.ask(f"{field} [{self.picks[i][field]}] (enter=keep, -=clear): ")
+        if value:
+            self.picks[i][field] = "" if value == "-" else value
+            self.session.save_picks(self.picks)
+
+    def export(self):
+        Path("report.md").write_text(markdown(self.session.picked_records()), encoding="utf-8")
+        self.status = f"wrote {len(self.picks)} commands to {Path('report.md').resolve()}"
+
+    # --- drawing
+
+    def draw(self, screen):
+        screen.erase()
+        height, width = screen.getmaxyx()
+        list_height = max(3, height // 2 - 1)
+        self.top = min(max(self.top, self.row - list_height + 1), self.row)
+        for y, record in enumerate(self.records[self.top:self.top + list_height]):
+            style = curses.A_REVERSE if self.top + y == self.row else curses.A_NORMAL
+            put(screen, y, self.list_line(record), width, style)
+        put(screen, list_height, f"── output of #{self.current()['id']} ".ljust(width, "─"), width, curses.A_DIM)
+        lines = self.preview().split("\n")[self.preview_top:]
+        for y, line in enumerate(lines[:height - list_height - 2]):
+            put(screen, list_height + 1 + y, line, width)
+        put(screen, height - 1, self.status, width, curses.A_BOLD)
+        screen.refresh()
+
+    def list_line(self, record):
+        i = self.pick_index(record["id"])
+        mark = "[  ]" if i is None else f"[{i + 1:>2}]"
+        title = "" if i is None or not self.picks[i]["title"] else f"  — {self.picks[i]['title']}"
+        return f"{mark} {record['id']:>4} {record['time'][11:]} {record['exit']:>3}  {first_line(record['cmd'])}{title}"
+
+    def preview(self):
+        record = self.current()
+        if record["id"] not in self.rendered:
+            self.rendered[record["id"]] = render(record["out"])
+        return self.rendered[record["id"]]
+
+    def ask(self, prompt):
+        height, width = self.screen.getmaxyx()
+        put(self.screen, height - 1, prompt, width, curses.A_BOLD)
+        curses.echo()
+        curses.curs_set(1)
+        try:
+            answer = self.screen.getstr(height - 1, min(len(prompt), width - 1)).decode("utf-8", "replace")
+        finally:
+            curses.noecho()
+            curses.curs_set(0)
+        return answer.strip()
+
+
+def put(screen, y, text, width, style=curses.A_NORMAL):
+    try:
+        screen.addstr(y, 0, text.expandtabs()[:width - 1], style)
+    except curses.error:  # writing near the screen edge; nothing useful to do
+        pass
+
+
+def pick(session):
+    picker = Picker(session)
+    if not picker.records:
+        sys.exit(f"labrec: session {session.name!r} has no commands")
+
+    def run(screen):
+        picker.screen = screen
+        picker.run(screen)
+
+    curses.wrapper(run)
+
+
+# ---------------------------------------------------------------- main
+
+def default_shell():
+    name = Path(os.environ.get("SHELL", "bash")).name
+    return name if name in SHELLS else "bash"
+
+
+def main():
+    locale.setlocale(locale.LC_ALL, "")
+    parser = argparse.ArgumentParser(prog="labrec", description=__doc__)
+    sub = parser.add_subparsers(dest="action", required=True)
+    for name, text in [("start", "record a shell session"), ("list", "list recorded commands"),
+                       ("pick", "choose commands for the report"), ("export", "write Markdown")]:
+        p = sub.add_parser(name, help=text)
+        p.add_argument("session", nargs="?", default="default")
+    sub.choices["start"].add_argument("--shell", choices=sorted(SHELLS), default=default_shell())
+    sub.choices["export"].add_argument("-o", "--output", help="file to write (default: stdout)")
+    sub.choices["export"].add_argument("--all", action="store_true", help="export every command, not only picked ones")
+    args = parser.parse_args()
+    session = Session(args.session)
+    if args.action == "start":
+        return start(session, args.shell)
+    if args.action == "list":
+        return list_records(session)
+    if args.action == "pick":
+        return pick(session)
+    return export(session, args.all, args.output)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
