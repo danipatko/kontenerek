@@ -588,7 +588,7 @@ python-backend-b95957759-nbsng           125m         26Mi
 python-load-generator-69947f5ccf-jddml   2m           26Mi
 ```
 
-Látható, hogy a CPU idő nőtt és több, mint az 50m-es limit, illetve a 2 backend replika nagyjából azonos CPU időt fogyaszt pillanatnyilag.
+Látható, hogy a CPU idő nőtt és több, mint az 500m-es limit, illetve a 2 backend replika nagyjából azonos CPU időt fogyaszt pillanatnyilag.
 
 ## 4.4.C High load
 
@@ -663,7 +663,7 @@ $ kubectl logs deployment/python-load-generator -n c05xz5 --since=60s
 2026-12-17 18:46:34,151 INFO 200 {"calculation":"prime numbers","execution_time":10.03,"hostname":"python-backend-b95957759-nbsng","result":27959}
 ```
 
-Innen látszik, hogy a load balancer több request alatt egy fokkal jobban oszlatta el a terhelést, a `dw7gj` 28/50 requestet kapott meg egy perc alatt. Itt is látszik, hogy az execution time néhol 10.0 felett van, mivel a podok jóval a limit felett operálnak. Az 50m limit jelen esetben azt jelenti, hogy egy a konténer ennyi processzoridőt használhat egyhuzamban. Amikor a konténer ezt elhasználja, akkor a kernel megállítja a következő periódusig. Ilyenkor megszakad a végrehajtás egy időre, és így alakul ki a throttling.
+Innen látszik, hogy a load balancer több request alatt egy fokkal jobban oszlatta el a terhelést, a `dw7gj` 28/50 requestet kapott meg egy perc alatt. Itt is látszik, hogy az execution time néhol 10.0 felett van, mivel a podok jóval a limit felett operálnak. Az 500m limit jelen esetben azt jelenti, hogy egy a konténer ennyi processzoridőt használhat egyhuzamban. Amikor a konténer ezt elhasználja, akkor a kernel megállítja a következő periódusig. Ilyenkor megszakad a végrehajtás egy időre, és így alakul ki a throttling.
 
 ```console
 $ kubectl top pods -n c05xz5
@@ -690,6 +690,332 @@ nr_bursts 0
 burst_usec 0
 ```
 
-`nr_throttled`: number of throttled, ennyi megszakítás történt. `throttled_usec`: kumulatív throttle idő, nanomásodpercben. Ezeknél viszonylag nagy számokat láthatunk, aminek a fő oka, hogy indítás óta van számolva a statisztika, és nem sikerült elsőre jól lefuttatnom a tesztet, így azok is benne vannak valószínűleg.
+`nr_throttled`: number of throttled, ennyi megszakítás történt. `throttled_usec`: kumulatív throttle idő, micro-másodpercben. Ezeknél viszonylag nagy számokat láthatunk, aminek a fő oka, hogy indítás óta van számolva a statisztika, és nem sikerült elsőre jól lefuttatnom a tesztet, így azok is benne vannak valószínűleg.
+
+---
+
+# 6.1
+
+`k8s/python-hpa.yaml` deployolása:
+
+```console
+$ kubectl apply -f k8s/python-hpa.yaml
+horizontalpodautoscaler.autoscaling/python-hpa created
+
+$ kubectl top pods -n c05xz5
+NAME                                    CPU(cores)   MEMORY(bytes)
+nginx-frontend-76c6598fcb-qhjfq         0m           13Mi
+python-backend-b95957759-6qhd8          18m          27Mi
+python-backend-b95957759-dw7gj          1m           26Mi
+python-backend-b95957759-jl4s4          1m           27Mi
+python-backend-b95957759-nbsng          1m           27Mi
+python-backend-b95957759-nzzds          1m           27Mi
+python-load-generator-75957898c-tmp2w   1m           26Mi
+```
+
+Itt az látható, hogy a maximális 5 replika került létrehozásra a HPA deploy után nagyjából 3 perccel. Ez azért történt, mert korábban még a high load lodad balancer futott, és nem applyoltam az arra vonatkozó configot még, és ezért egyből felscalelte maxra. Ezt gyorsan orvosoltam azzal, hogy visszavettem a configot a low load variánsra, és manuálisan lescaleltem az immár idle replikákat.
+
+```console
+$ kubectl scale deployment/python-backend --replicas=2 -n c05xz5
+deployment.apps/python-backend scaled
+```
+
+Majd ellenőriztem a feladatnak megfelelő resource beállításokat:
+
+```console
+$ kubectl get deployment python-backend -n c05xz5 -o jsonpath='{.spec.template.spec.containers[0].resources}'
+ "limits":{"cpu":"500m","memory":"256Mi"},"requests":{"cpu":"100m","memory":"128Mi"}}%
+
+$ kubectl get hpa python-hpa -n c05xz5
+NAME         REFERENCE                   TARGETS       MINPODS   MAXPODS   REPLICAS   AGE
+python-hpa   Deployment/python-backend   cpu: 6%/50%   2         5         2          4m36s
+```
+
+# 6.2
+
+Az eljárás nagyjából ugyanaz, mint a 4.4 feladat esetén. Itt a feladat nem folyamatosan növekvő terhelést kér, hanem alacsony -> magas -> alacsony terhelést.
+
+## 6.2.A
+
+Az alacsony loaddal kezdve, látható hogy stabilan 2 pod van csak.
+
+```console
+$ kubectl exec deployment/python-load-generator -n c05xz5 -- env | grep -E 'REQUEST_INTERVAL|COMPUTE_DURATION|CONCURRENT_REQUESTS'
+COMPUTE_DURATION=1
+CONCURRENT_REQUESTS=1
+REQUEST_INTERVAL=20
+
+$ kubectl get hpa python-hpa -n c05xz5
+NAME         REFERENCE                   TARGETS        MINPODS   MAXPODS   REPLICAS   AGE
+python-hpa   Deployment/python-backend   cpu: 23%/50%   2         5         2          21m
+
+$ kubectl top pods -n c05xz5
+NAME                                    CPU(cores)   MEMORY(bytes)
+nginx-frontend-76c6598fcb-qhjfq         0m           13Mi
+python-backend-b95957759-dw7gj          1m           27Mi
+python-backend-b95957759-nbsng          30m          27Mi
+python-load-generator-75957898c-tmp2w   1m           26Mi
+
+$ kubectl describe hpa python-hpa -n c05xz5
+Name:                                                  python-hpa
+Namespace:                                             c05xz5
+Labels:                                                <none>
+Annotations:                                           <none>
+CreationTimestamp:                                     Thu, 17 Dec 2026 21:00:36 +0100
+Reference:                                             Deployment/python-backend
+Metrics:                                               ( current / target )
+  resource cpu on pods  (as a percentage of request):  23% (23m) / 50%
+Min replicas:                                          2
+Max replicas:                                          5
+Deployment pods:                                       2 current / 2 desired
+Conditions:
+  Type            Status  Reason            Message
+  ----            ------  ------            -------
+  AbleToScale     True    ReadyForNewScale  recommended size matches current size
+  ScalingActive   True    ValidMetricFound  the HPA was able to successfully calculate a replica count from cpu resource utilization (percentage of request)
+  ScalingLimited  True    TooFewReplicas    the desired replica count is less than the minimum replica count
+  ScaledToZero    False   NotScaledToZero   the HPA controller did not scale the workload to zero
+Events:
+  Type    Reason             Age                From                       Message
+  ----    ------             ----               ----                       -------
+  Normal  SuccessfulRescale  21m                horizontal-pod-autoscaler  New size: 4; reason: cpu resource utilization (percentage of request) above target
+  Normal  SuccessfulRescale  21m                horizontal-pod-autoscaler  New size: 5; reason: cpu resource utilization (percentage of request) above target
+  Normal  SuccessfulRescale  18m                horizontal-pod-autoscaler  New size: 5; reason:
+  Normal  SuccessfulRescale  14m (x2 over 18m)  horizontal-pod-autoscaler  New size: 4; reason: All metrics below target
+  Normal  SuccessfulRescale  13m                horizontal-pod-autoscaler  New size: 3; reason: All metrics below target
+  Normal  SuccessfulRescale  13m                horizontal-pod-autoscaler  New size: 2; reason: All metrics below target
+```
+
+Az utóbbi parancsból a `Conditions` szakaszt érdemes nézni (az eventsnél egy korábbi probálkozásom nyomai vanna, irreleváns). Látható, hogy "recommended size matches current size".
+
+```console
+$ kubectl get hpa python-hpa -n c05xz5 -w
+NAME         REFERENCE                   TARGETS         MINPODS   MAXPODS   REPLICAS   AGE
+python-hpa   Deployment/python-backend   cpu: 16%/50%    2         5         2          33m
+python-hpa   Deployment/python-backend   cpu: 1%/50%     2         5         2          34m
+python-hpa   Deployment/python-backend   cpu: 20%/50%    2         5         2          34m
+python-hpa   Deployment/python-backend   cpu: 1%/50%     2         5         2          34m
+python-hpa   Deployment/python-backend   cpu: 23%/50%    2         5         2          34m
+python-hpa   Deployment/python-backend   cpu: 13%/50%    2         5         2          35m
+```
+
+## 6.2.B High load
+
+High load config: másodpercenként 10 darab 10 másodperc hosszú request.
+
+```console
+$ kubectl apply -f k8s/load-generator-configmap.yaml
+configmap/load-generator-config configured
+
+$ kubectl rollout restart deployment/python-load-generator -n c05xz5
+deployment.apps/python-load-generator restarted
+
+$ kubectl rollout status deployment/python-load-generator -n c05xz5
+deployment "python-load-generator" successfully rolled out
+
+$ kubectl exec deployment/python-load-generator -n c05xz5 -- env | grep -E 'REQUEST_INTERVAL|COMPUTE_DURATION|CONCURRENT_REQUESTS'
+COMPUTE_DURATION=10
+CONCURRENT_REQUESTS=10
+REQUEST_INTERVAL=1
+```
+
+Kis várakozás után látható, hogy a HPA 5-re scalelte a replikák számát. Ezt a gépem ventillátorán is hallani lehetet :D.
+
+```console
+$ sleep 120
+
+$ kubectl get hpa python-hpa -n c05xz5
+NAME         REFERENCE                   TARGETS         MINPODS   MAXPODS   REPLICAS   AGE
+python-hpa   Deployment/python-backend   cpu: 367%/50%   2         5         5          26m
+
+$ kubectl describe hpa python-hpa -n c05xz5
+Name:                                                  python-hpa
+Namespace:                                             c05xz5
+Labels:                                                <none>
+Annotations:                                           <none>
+CreationTimestamp:                                     Thu, 17 Dec 2026 21:00:36 +0100
+Reference:                                             Deployment/python-backend
+Metrics:                                               ( current / target )
+  resource cpu on pods  (as a percentage of request):  431% (431m) / 50%
+Min replicas:                                          2
+Max replicas:                                          5
+Deployment pods:                                       5 current / 5 desired
+Conditions:
+  Type            Status  Reason               Message
+  ----            ------  ------               -------
+  AbleToScale     True    ScaleDownStabilized  recent recommendations were higher than current one, applying the highest recent recommendation
+  ScalingActive   True    ValidMetricFound     the HPA was able to successfully calculate a replica count from cpu resource utilization (percentage of request)
+  ScalingLimited  True    TooManyReplicas      the desired replica count is more than the maximum replica count
+  ScaledToZero    False   NotScaledToZero      the HPA controller did not scale the workload to zero
+Events:
+  Type    Reason             Age                  From                       Message
+  ----    ------             ----                 ----                       -------
+  Normal  SuccessfulRescale  23m                  horizontal-pod-autoscaler  New size: 5; reason:
+  Normal  SuccessfulRescale  19m (x2 over 23m)    horizontal-pod-autoscaler  New size: 4; reason: All metrics below target
+  Normal  SuccessfulRescale  18m                  horizontal-pod-autoscaler  New size: 3; reason: All metrics below target
+  Normal  SuccessfulRescale  18m                  horizontal-pod-autoscaler  New size: 2; reason: All metrics below target
+  Normal  SuccessfulRescale  2m33s (x2 over 26m)  horizontal-pod-autoscaler  New size: 4; reason: cpu resource utilization (percentage of request) above target
+  Normal  SuccessfulRescale  2m18s (x2 over 26m)  horizontal-pod-autoscaler  New size: 5; reason: cpu resource utilization (percentage of request) above target
+```
+
+```console
+$ kubectl get pods -n c05xz5 -l app=python-backend -w
+NAME                             READY   STATUS    RESTARTS   AGE
+python-backend-b95957759-br6d5   1/1     Running   0          2m18s
+python-backend-b95957759-dw7gj   1/1     Running   0          6h56m
+python-backend-b95957759-kl7bk   1/1     Running   0          2m33s
+python-backend-b95957759-nbsng   1/1     Running   0          6h55m
+python-backend-b95957759-pbk6b   1/1     Running   0          2m33s
+```
+
+A `dw7gj` és `nbsng` az eredeti 2 replika, amik legelőször jöttek létre, a másik 3-at az HPA hozta létre.
+
+```console
+$ kubectl top pods -n c05xz5
+NAME                                     CPU(cores)   MEMORY(bytes)
+nginx-frontend-76c6598fcb-qhjfq          0m           13Mi
+python-backend-b95957759-br6d5           445m         28Mi
+python-backend-b95957759-dw7gj           458m         27Mi
+python-backend-b95957759-kl7bk           314m         27Mi
+python-backend-b95957759-nbsng           464m         26Mi
+python-backend-b95957759-pbk6b           470m         26Mi
+python-load-generator-55569d5f5f-mqqdb   3m           28Mi
+```
+
+```console
+$ kubectl get hpa python-hpa -n c05xz5 -w
+NAME         REFERENCE                   TARGETS         MINPODS   MAXPODS   REPLICAS   AGE
+python-hpa   Deployment/python-backend   cpu: 429%/50%   2         5         4          24m
+python-hpa   Deployment/python-backend   cpu: 461%/50%   2         5         5          24m
+python-hpa   Deployment/python-backend   cpu: 452%/50%   2         5         5          24m
+python-hpa   Deployment/python-backend   cpu: 375%/50%   2         5         5          24m
+python-hpa   Deployment/python-backend   cpu: 243%/50%   2         5         5          25m
+python-hpa   Deployment/python-backend   cpu: 406%/50%   2         5         5          25m
+python-hpa   Deployment/python-backend   cpu: 456%/50%   2         5         5          25m
+python-hpa   Deployment/python-backend   cpu: 420%/50%   2         5         5          25m
+python-hpa   Deployment/python-backend   cpu: 367%/50%   2         5         5          26m
+python-hpa   Deployment/python-backend   cpu: 431%/50%   2         5         5          26m
+python-hpa   Deployment/python-backend   cpu: 430%/50%   2         5         5          26m
+python-hpa   Deployment/python-backend   cpu: 420%/50%   2         5         5          26m
+python-hpa   Deployment/python-backend   cpu: 409%/50%   2         5         5          27m
+python-hpa   Deployment/python-backend   cpu: 387%/50%   2         5         5          27m
+python-hpa   Deployment/python-backend   cpu: 377%/50%   2         5         5          27m
+python-hpa   Deployment/python-backend   cpu: 431%/50%   2         5         5          27m
+python-hpa   Deployment/python-backend   cpu: 280%/50%   2         5         5          28m
+```
+
+Minden replikán is 370-460% a CPU, minden pod közel van az 500m limithez, így nem scalel vissza a HPA. A replika szám nem megy 5 fölé.
+
+---
+
+## 6.2.C Downscaling
+
+Visszaállítottam az alacsony loadot.
+
+```console
+#...
+
+$ kubectl exec deployment/python-load-generator -n c05xz5 -- env | grep -E 'REQUEST_INTERVAL|COMPUTE_DURATION|CONCURRENT_REQUESTS'
+COMPUTE_DURATION=1
+CONCURRENT_REQUESTS=1
+REQUEST_INTERVAL=20
+```
+
+... majd vártam arra, hogy a replica count csökkenjen. Itt nem akart 2 perc alatt lescalelni a HPA. Kb. 3 perccel később is még 5 replica volt.
+
+```console
+$ kubectl get hpa python-hpa -n c05xz5
+NAME         REFERENCE                   TARGETS       MINPODS   MAXPODS   REPLICAS   AGE
+python-hpa   Deployment/python-backend   cpu: 9%/50%   2         5         5          30m
+```
+
+Ehhez képest a load nagyon alacsony volt, 4 pod gyakorlatilag teljesen kihasználatlan maradt.
+
+```console
+$ kubectl top pods -n c05xz5
+NAME                                    CPU(cores)   MEMORY(bytes)
+nginx-frontend-76c6598fcb-qhjfq         0m           13Mi
+python-backend-b95957759-br6d5          33m          27Mi
+python-backend-b95957759-dw7gj          1m           26Mi
+python-backend-b95957759-kl7bk          1m           27Mi
+python-backend-b95957759-nbsng          1m           26Mi
+python-backend-b95957759-pbk6b          1m           27Mi
+python-load-generator-cdfd444c9-t9krg   0m           26Mi
+
+$ kubectl describe hpa python-hpa -n c05xz5
+Name:                                                  python-hpa
+Namespace:                                             c05xz5
+Labels:                                                <none>
+Annotations:                                           <none>
+CreationTimestamp:                                     Thu, 17 Dec 2026 21:00:36 +0100
+Reference:                                             Deployment/python-backend
+Metrics:                                               ( current / target )
+  resource cpu on pods  (as a percentage of request):  6% (6m) / 50%
+Min replicas:                                          2
+Max replicas:                                          5
+Deployment pods:                                       5 current / 5 desired
+Conditions:
+  Type            Status  Reason               Message
+  ----            ------  ------               -------
+  AbleToScale     True    ScaleDownStabilized  recent recommendations were higher than current one, applying the highest recent recommendation
+  ScalingActive   True    ValidMetricFound     the HPA was able to successfully calculate a replica count from cpu resource utilization (percentage of request)
+  ScalingLimited  True    TooManyReplicas      the desired replica count is more than the maximum replica count
+  ScaledToZero    False   NotScaledToZero      the HPA controller did not scale the workload to zero
+Events:
+  Type    Reason             Age                  From                       Message
+  ----    ------             ----                 ----                       -------
+  Normal  SuccessfulRescale  27m                  horizontal-pod-autoscaler  New size: 5; reason:
+  Normal  SuccessfulRescale  23m (x2 over 27m)    horizontal-pod-autoscaler  New size: 4; reason: All metrics below target
+  Normal  SuccessfulRescale  22m                  horizontal-pod-autoscaler  New size: 3; reason: All metrics below target
+  Normal  SuccessfulRescale  22m                  horizontal-pod-autoscaler  New size: 2; reason: All metrics below target
+  Normal  SuccessfulRescale  6m40s (x2 over 30m)  horizontal-pod-autoscaler  New size: 4; reason: cpu resource utilization (percentage of request) above target
+  Normal  SuccessfulRescale  6m25s (x2 over 30m)  horizontal-pod-autoscaler  New size: 5; reason: cpu resource utilization (percentage of request) above target
+```
+
+Ennek az az oka, hogy Kubernetesben a `stabilizationWindowSeconds` default értéke 300 másodperc. Így még pár percet vártam arra, hogy megtörténjen a varázslat.
+
+Nagyjából 3 perccel később ez meglett, itt látható:
+
+```console
+$ kubectl get hpa python-hpa -n c05xz5 -w
+python-hpa   Deployment/python-backend   cpu: 9%/50%     2         5         5          30m
+python-hpa   Deployment/python-backend   cpu: 6%/50%     2         5         5          30m
+python-hpa   Deployment/python-backend   cpu: 1%/50%     2         5         5          30m
+python-hpa   Deployment/python-backend   cpu: 11%/50%    2         5         5          30m
+python-hpa   Deployment/python-backend   cpu: 1%/50%     2         5         5          31m
+python-hpa   Deployment/python-backend   cpu: 8%/50%     2         5         5          31m
+python-hpa   Deployment/python-backend   cpu: 1%/50%     2         5         5          31m
+python-hpa   Deployment/python-backend   cpu: 6%/50%     2         5         5          31m
+python-hpa   Deployment/python-backend   cpu: 7%/50%     2         5         5          32m
+python-hpa   Deployment/python-backend   cpu: 6%/50%     2         5         5          32m
+python-hpa   Deployment/python-backend   cpu: 1%/50%     2         5         5          32m
+python-hpa   Deployment/python-backend   cpu: 6%/50%     2         5         5          32m
+python-hpa   Deployment/python-backend   cpu: 7%/50%     2         5         5          33m
+python-hpa   Deployment/python-backend   cpu: 17%/50%    2         5         2          33m
+python-hpa   Deployment/python-backend   cpu: 16%/50%    2         5         2          33m
+python-hpa   Deployment/python-backend   cpu: 1%/50%     2         5         2          34m
+python-hpa   Deployment/python-backend   cpu: 20%/50%    2         5         2          34m
+python-hpa   Deployment/python-backend   cpu: 1%/50%     2         5         2          34m
+python-hpa   Deployment/python-backend   cpu: 23%/50%    2         5         2          34m
+python-hpa   Deployment/python-backend   cpu: 13%/50%    2         5         2          35m
+python-hpa   Deployment/python-backend   cpu: 1%/50%     2         5         2          35m
+python-hpa   Deployment/python-backend   cpu: 14%/50%    2         5         2          35m
+python-hpa   Deployment/python-backend   cpu: 1%/50%     2         5         2          35m
+python-hpa   Deployment/python-backend   cpu: 22%/50%    2         5         2          36m
+python-hpa   Deployment/python-backend   cpu: 1%/50%     2         5         2          36m
+python-hpa   Deployment/python-backend   cpu: 35%/50%    2         5         2          36m
+```
+
+A scale down a podok szintjén (a duplikált sorokat töröltem):
+
+```console
+$ kubectl get pods -n c05xz5 -l app=python-backend -w
+python-backend-b95957759-kl7bk   1/1     Terminating   0          9m15s
+python-backend-b95957759-br6d5   1/1     Terminating   0          9m
+python-backend-b95957759-pbk6b   1/1     Terminating   0          9m15s
+python-backend-b95957759-pbk6b   0/1     Completed     0          9m15s
+python-backend-b95957759-br6d5   0/1     Completed     0          9m
+python-backend-b95957759-kl7bk   0/1     Completed     0          9m15s
+```
 
 ---
