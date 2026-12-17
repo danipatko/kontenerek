@@ -405,7 +405,7 @@ python-backend-b95957759-nbsng    1m           27Mi
 
 ---
 
-# 4.1 Load generator deployment és HPA setup
+# 4.1 Load generator deployment
 
 Létrehoztam a load generator deploymentet a specifikáció alapján (`k8s/load-generator-deployment.yaml` valamint `k8s/load-generator-configmap.yaml`), majd apply-oltam a changeket:
 
@@ -426,6 +426,7 @@ NAME                    READY   UP-TO-DATE   AVAILABLE   AGE
 python-load-generator   1/1     1            1           10s
 ```
 
+<!--
 A load generator jelenleg ezeken a beállításokon fut:
 
 ```yaml
@@ -468,4 +469,227 @@ NAME         REFERENCE                   TARGETS         MINPODS   MAXPODS   REP
 python-hpa   Deployment/python-backend   cpu: 236%/50%   2         5         5          111s
 ```
 
-A logokból látható, hogy ~2 perc alatt felscalel 2-ről 5 darab replica-ra, illetve a használt cpu idő még így is meghaladja a target CPU limitet a server deploymenten, majdnem ötszöröse. Így kb 25 replicara lenne szükség ahhoz hogy a podokon az 50%-os target teljesíthető legyen. Egyelőre ez csak egy rövid teszt.
+A logokból látható, hogy ~2 perc alatt felscalel 2-ről 5 darab replica-ra, illetve a használt cpu idő még így is meghaladja a target CPU limitet a server deploymenten, majdnem ötszöröse. Így kb 25 replicara lenne szükség ahhoz hogy a podokon az 50%-os target teljesíthető legyen. Egyelőre ez csak egy rövid teszt. -->
+
+---
+
+# 4.4 Load generator experiments
+
+## 4.4.A Low load
+
+Az alacsony terheléshez az alábbi env változókat használtam, 10 másodercenként, egy darab 1 másodperces request.
+
+```yaml
+REQUEST_INTERVAL: "20"
+COMPUTE_DURATION: "1"
+CONCURRENT_REQUESTS: "1"
+```
+
+Applyoltam a változtatásokat és ellenőriztem, hogy minden rednben működik:
+
+```console
+$ kubectl apply -f k8s/load-generator-configmap.yaml
+configmap/load-generator-config configured
+
+$ kubectl rollout restart deployment/python-load-generator -n c05xz5
+deployment.apps/python-load-generator restarted
+
+$ kubectl rollout status deployment/python-load-generator -n c05xz5
+deployment "python-load-generator" successfully rolled out
+
+$ kubectl get pods -n c05xz5 -l app=python-load-generator
+NAME                                     READY   STATUS    RESTARTS   AGE
+python-load-generator-69947f5ccf-jddml   1/1     Running   0          7s
+```
+
+Beállított .env változók csekkolása:
+
+```console
+$ kubectl exec deployment/python-load-generator -n c05xz5 -- env | grep -E 'REQUEST_INTERVAL|COMPUTE_DURATION|CONCURRENT_REQUESTS'
+COMPUTE_DURATION=1
+CONCURRENT_REQUESTS=1
+REQUEST_INTERVAL=20
+```
+
+Vártam pontosan 1 percet reprodukálhatóság érdekében, és megnéztem a logokat.
+
+```console
+$ sleep 60
+
+$ kubectl logs deployment/python-load-generator -n c05xz5 --since=60s
+2026-12-17 18:41:15,454 INFO 200 {"calculation":"prime numbers","execution_time":1.0,"hostname":"python-backend-b95957759-dw7gj","result":16372}
+2026-12-17 18:41:36,457 INFO 200 {"calculation":"prime numbers","execution_time":1.0,"hostname":"python-backend-b95957759-nbsng","result":16379}
+2026-12-17 18:41:57,461 INFO 200 {"calculation":"prime numbers","execution_time":1.0,"hostname":"python-backend-b95957759-dw7gj","result":16252}
+```
+
+Látható, hogy 1 perc alatt 3 darab request jött, ami megfelel a beállított paramétereknek.
+
+```console
+$ kubectl top pods -n c05xz5
+
+NAME                                     CPU(cores)   MEMORY(bytes)
+nginx-frontend-76c6598fcb-qhjfq          0m           13Mi
+python-backend-b95957759-dw7gj           38m          26Mi
+python-backend-b95957759-nbsng           1m           26Mi
+python-load-generator-69947f5ccf-jddml   1m           26Mi
+```
+
+A top parancs kimenetében látszik, hogy a load balancer a `dw7gj` replikára küldött 2 requestet (beleértve az utolsót) is, így ennek még 38m CPU időt reportolt a top.
+
+## 4.4.B Medium load
+
+Az eljárás ugyanaz, egyetlen különbség hogy átírtam a 3 környezeti változót. Most már 10 másodpercenként küld 2 darab 2 másodperc hosszú requestet.
+
+```console
+$ kubectl apply -f k8s/load-generator-configmap.yaml
+configmap/load-generator-config configured
+
+$ kubectl rollout restart deployment/python-load-generator -n c05xz5
+deployment.apps/python-load-generator restarted
+
+$ kubectl rollout status deployment/python-load-generator -n c05xz5
+deployment "python-load-generator" successfully rolled out
+
+$ kubectl exec deployment/python-load-generator -n c05xz5 -- env | grep -E 'REQUEST_INTERVAL|COMPUTE_DURATION|CONCURRENT_REQUESTS'
+COMPUTE_DURATION=2
+CONCURRENT_REQUESTS=2
+REQUEST_INTERVAL=10
+```
+
+Egy perc várakozás:
+
+```console
+$ sleep 60
+
+$ kubectl logs deployment/python-load-generator -n c05xz5 --since=60s
+2026-12-17 18:44:01,983 INFO 200 {"calculation":"prime numbers","execution_time":2.0,"hostname":"python-backend-b95957759-nbsng","result":15973}
+2026-12-17 18:44:01,983 INFO 200 {"calculation":"prime numbers","execution_time":2.0,"hostname":"python-backend-b95957759-nbsng","result":16299}
+2026-12-17 18:44:13,997 INFO 200 {"calculation":"prime numbers","execution_time":2.0,"hostname":"python-backend-b95957759-nbsng","result":16313}
+2026-12-17 18:44:13,997 INFO 200 {"calculation":"prime numbers","execution_time":2.0,"hostname":"python-backend-b95957759-nbsng","result":16123}
+2026-12-17 18:44:26,038 INFO 200 {"calculation":"prime numbers","execution_time":2.04,"hostname":"python-backend-b95957759-dw7gj","result":26301}
+2026-12-17 18:44:26,047 INFO 200 {"calculation":"prime numbers","execution_time":2.05,"hostname":"python-backend-b95957759-nbsng","result":26494}
+2026-12-17 18:44:38,062 INFO 200 {"calculation":"prime numbers","execution_time":2.0,"hostname":"python-backend-b95957759-nbsng","result":15163}
+2026-12-17 18:44:38,062 INFO 200 {"calculation":"prime numbers","execution_time":2.0,"hostname":"python-backend-b95957759-nbsng","result":15908}
+2026-12-17 18:44:50,066 INFO 200 {"calculation":"prime numbers","execution_time":2.0,"hostname":"python-backend-b95957759-dw7gj","result":25418}
+2026-12-17 18:44:50,066 INFO 200 {"calculation":"prime numbers","execution_time":2.0,"hostname":"python-backend-b95957759-nbsng","result":26014}
+```
+
+Látható a timestampekből, hogy kettessével jönnek a requestek, és összesen 10 darab jött át egy perc alatt. Az is látszik, hogy néhány request 2.04/2.05 másodperc után ért véget, ami throttlingra utal. A load balancer a `nbsng` replikára küldte a requestek nagy részét. Sajnos mivel a top `-w` módban folyamatosan változik, ezért elég nehéz beletenni a jegyzőkönybe, illetve 2 shell kéne hozzá hogy menet közben láthassam az eredményeket. Jelen esetben csak az 1 perces megfigyelés után adtam ki egy-egy top parancsot, amivel csak az éppen aktuális állapot látható. Ez különbözhet a múltbeli logok közbeni állapotával.
+
+Top kimenet:
+
+```console
+$ kubectl top pods -n c05xz5
+
+NAME                                     CPU(cores)   MEMORY(bytes)
+nginx-frontend-76c6598fcb-qhjfq          0m           13Mi
+python-backend-b95957759-dw7gj           138m         26Mi
+python-backend-b95957759-nbsng           125m         26Mi
+python-load-generator-69947f5ccf-jddml   2m           26Mi
+```
+
+Látható, hogy a CPU idő nőtt és több, mint az 50m-es limit, illetve a 2 backend replika nagyjából azonos CPU időt fogyaszt pillanatnyilag.
+
+## 4.4.C High load
+
+Eljárás ugyanaz. Ezúttal 1 másodpercenként küld 10 darab 10 sec hosszú requestet.
+
+```console
+$ kubectl apply -f k8s/load-generator-configmap.yaml
+configmap/load-generator-config configured
+
+$ kubectl rollout restart deployment/python-load-generator -n c05xz5
+deployment.apps/python-load-generator restarted
+
+$ kubectl exec deployment/python-load-generator -n c05xz5 -- env | grep -E 'REQUEST_INTERVAL|COMPUTE_DURATION|CONCURRENT_REQUESTS'
+COMPUTE_DURATION=10
+CONCURRENT_REQUESTS=10
+REQUEST_INTERVAL=1
+```
+
+```console
+$ sleep 60
+
+$ kubectl logs deployment/python-load-generator -n c05xz5 --since=60s
+2026-12-17 18:45:48,863 INFO 200 {"calculation":"prime numbers","execution_time":10.0,"hostname":"python-backend-b95957759-nbsng","result":24953}
+2026-12-17 18:45:48,884 INFO 200 {"calculation":"prime numbers","execution_time":10.03,"hostname":"python-backend-b95957759-nbsng","result":24908}
+2026-12-17 18:45:48,886 INFO 200 {"calculation":"prime numbers","execution_time":10.02,"hostname":"python-backend-b95957759-dw7gj","result":25953}
+2026-12-17 18:45:48,891 INFO 200 {"calculation":"prime numbers","execution_time":10.02,"hostname":"python-backend-b95957759-dw7gj","result":25480}
+2026-12-17 18:45:48,948 INFO 200 {"calculation":"prime numbers","execution_time":10.0,"hostname":"python-backend-b95957759-nbsng","result":24278}
+2026-12-17 18:45:48,964 INFO 200 {"calculation":"prime numbers","execution_time":10.07,"hostname":"python-backend-b95957759-nbsng","result":24179}
+2026-12-17 18:45:48,966 INFO 200 {"calculation":"prime numbers","execution_time":10.01,"hostname":"python-backend-b95957759-dw7gj","result":23688}
+2026-12-17 18:45:48,969 INFO 200 {"calculation":"prime numbers","execution_time":10.0,"hostname":"python-backend-b95957759-nbsng","result":26756}
+2026-12-17 18:45:48,977 INFO 200 {"calculation":"prime numbers","execution_time":10.0,"hostname":"python-backend-b95957759-dw7gj","result":24932}
+2026-12-17 18:45:48,977 INFO 200 {"calculation":"prime numbers","execution_time":10.0,"hostname":"python-backend-b95957759-dw7gj","result":24712}
+2026-12-17 18:46:00,045 INFO 200 {"calculation":"prime numbers","execution_time":10.0,"hostname":"python-backend-b95957759-dw7gj","result":27980}
+2026-12-17 18:46:00,045 INFO 200 {"calculation":"prime numbers","execution_time":10.0,"hostname":"python-backend-b95957759-dw7gj","result":28984}
+2026-12-17 18:46:00,046 INFO 200 {"calculation":"prime numbers","execution_time":10.01,"hostname":"python-backend-b95957759-dw7gj","result":29816}
+2026-12-17 18:46:00,046 INFO 200 {"calculation":"prime numbers","execution_time":10.04,"hostname":"python-backend-b95957759-dw7gj","result":29355}
+2026-12-17 18:46:00,063 INFO 200 {"calculation":"prime numbers","execution_time":10.0,"hostname":"python-backend-b95957759-nbsng","result":20614}
+2026-12-17 18:46:00,089 INFO 200 {"calculation":"prime numbers","execution_time":10.04,"hostname":"python-backend-b95957759-nbsng","result":20454}
+2026-12-17 18:46:00,155 INFO 200 {"calculation":"prime numbers","execution_time":10.06,"hostname":"python-backend-b95957759-nbsng","result":22298}
+2026-12-17 18:46:00,167 INFO 200 {"calculation":"prime numbers","execution_time":10.0,"hostname":"python-backend-b95957759-nbsng","result":23591}
+2026-12-17 18:46:00,272 INFO 200 {"calculation":"prime numbers","execution_time":10.0,"hostname":"python-backend-b95957759-nbsng","result":22048}
+2026-12-17 18:46:00,272 INFO 200 {"calculation":"prime numbers","execution_time":10.0,"hostname":"python-backend-b95957759-nbsng","result":24568}
+2026-12-17 18:46:11,351 INFO 200 {"calculation":"prime numbers","execution_time":10.0,"hostname":"python-backend-b95957759-dw7gj","result":21270}
+2026-12-17 18:46:11,351 INFO 200 {"calculation":"prime numbers","execution_time":10.0,"hostname":"python-backend-b95957759-nbsng","result":29324}
+2026-12-17 18:46:11,352 INFO 200 {"calculation":"prime numbers","execution_time":10.03,"hostname":"python-backend-b95957759-nbsng","result":31389}
+2026-12-17 18:46:11,352 INFO 200 {"calculation":"prime numbers","execution_time":10.06,"hostname":"python-backend-b95957759-nbsng","result":27722}
+2026-12-17 18:46:11,352 INFO 200 {"calculation":"prime numbers","execution_time":10.01,"hostname":"python-backend-b95957759-dw7gj","result":21790}
+2026-12-17 18:46:11,353 INFO 200 {"calculation":"prime numbers","execution_time":10.02,"hostname":"python-backend-b95957759-nbsng","result":27393}
+2026-12-17 18:46:11,361 INFO 200 {"calculation":"prime numbers","execution_time":10.04,"hostname":"python-backend-b95957759-dw7gj","result":18232}
+2026-12-17 18:46:11,361 INFO 200 {"calculation":"prime numbers","execution_time":10.04,"hostname":"python-backend-b95957759-dw7gj","result":21916}
+2026-12-17 18:46:11,377 INFO 200 {"calculation":"prime numbers","execution_time":10.02,"hostname":"python-backend-b95957759-dw7gj","result":23927}
+2026-12-17 18:46:11,672 INFO 200 {"calculation":"prime numbers","execution_time":10.0,"hostname":"python-backend-b95957759-dw7gj","result":25637}
+2026-12-17 18:46:22,690 INFO 200 {"calculation":"prime numbers","execution_time":10.0,"hostname":"python-backend-b95957759-dw7gj","result":20440}
+2026-12-17 18:46:22,750 INFO 200 {"calculation":"prime numbers","execution_time":10.0,"hostname":"python-backend-b95957759-nbsng","result":35109}
+2026-12-17 18:46:22,751 INFO 200 {"calculation":"prime numbers","execution_time":10.07,"hostname":"python-backend-b95957759-nbsng","result":35055}
+2026-12-17 18:46:22,751 INFO 200 {"calculation":"prime numbers","execution_time":10.04,"hostname":"python-backend-b95957759-nbsng","result":36524}
+2026-12-17 18:46:22,762 INFO 200 {"calculation":"prime numbers","execution_time":10.04,"hostname":"python-backend-b95957759-dw7gj","result":20952}
+2026-12-17 18:46:22,850 INFO 200 {"calculation":"prime numbers","execution_time":10.06,"hostname":"python-backend-b95957759-dw7gj","result":19834}
+2026-12-17 18:46:22,856 INFO 200 {"calculation":"prime numbers","execution_time":10.05,"hostname":"python-backend-b95957759-dw7gj","result":21077}
+2026-12-17 18:46:22,866 INFO 200 {"calculation":"prime numbers","execution_time":10.0,"hostname":"python-backend-b95957759-dw7gj","result":19190}
+2026-12-17 18:46:22,883 INFO 200 {"calculation":"prime numbers","execution_time":10.04,"hostname":"python-backend-b95957759-dw7gj","result":17524}
+2026-12-17 18:46:23,061 INFO 200 {"calculation":"prime numbers","execution_time":10.0,"hostname":"python-backend-b95957759-dw7gj","result":20648}
+2026-12-17 18:46:34,081 INFO 200 {"calculation":"prime numbers","execution_time":10.0,"hostname":"python-backend-b95957759-nbsng","result":29665}
+2026-12-17 18:46:34,091 INFO 200 {"calculation":"prime numbers","execution_time":10.0,"hostname":"python-backend-b95957759-nbsng","result":30595}
+2026-12-17 18:46:34,145 INFO 200 {"calculation":"prime numbers","execution_time":10.0,"hostname":"python-backend-b95957759-dw7gj","result":23875}
+2026-12-17 18:46:34,145 INFO 200 {"calculation":"prime numbers","execution_time":10.0,"hostname":"python-backend-b95957759-dw7gj","result":21308}
+2026-12-17 18:46:34,146 INFO 200 {"calculation":"prime numbers","execution_time":10.07,"hostname":"python-backend-b95957759-dw7gj","result":22801}
+2026-12-17 18:46:34,147 INFO 200 {"calculation":"prime numbers","execution_time":10.05,"hostname":"python-backend-b95957759-dw7gj","result":21216}
+2026-12-17 18:46:34,148 INFO 200 {"calculation":"prime numbers","execution_time":10.04,"hostname":"python-backend-b95957759-dw7gj","result":21049}
+2026-12-17 18:46:34,148 INFO 200 {"calculation":"prime numbers","execution_time":10.04,"hostname":"python-backend-b95957759-dw7gj","result":21447}
+2026-12-17 18:46:34,151 INFO 200 {"calculation":"prime numbers","execution_time":10.05,"hostname":"python-backend-b95957759-nbsng","result":28621}
+2026-12-17 18:46:34,151 INFO 200 {"calculation":"prime numbers","execution_time":10.03,"hostname":"python-backend-b95957759-nbsng","result":27959}
+```
+
+Innen látszik, hogy a load balancer több request alatt egy fokkal jobban oszlatta el a terhelést, a `dw7gj` 28/50 requestet kapott meg egy perc alatt. Itt is látszik, hogy az execution time néhol 10.0 felett van, mivel a podok jóval a limit felett operálnak. Az 50m limit jelen esetben azt jelenti, hogy egy a konténer ennyi processzoridőt használhat egyhuzamban. Amikor a konténer ezt elhasználja, akkor a kernel megállítja a következő periódusig. Ilyenkor megszakad a végrehajtás egy időre, és így alakul ki a throttling.
+
+```console
+$ kubectl top pods -n c05xz5
+NAME                                     CPU(cores)   MEMORY(bytes)
+nginx-frontend-76c6598fcb-qhjfq          0m           13Mi
+python-backend-b95957759-dw7gj           451m         27Mi
+python-backend-b95957759-nbsng           452m         26Mi
+python-load-generator-7b4947fcf4-84dgt   3m           28Mi
+```
+
+A `cpu.stat` fájlban meg is tudjuk nézni a throttling statisztikákat:
+
+```console
+$ kubectl exec deployment/python-backend -n c05xz5 -- cat /sys/fs/cgroup/cpu.stat
+
+usage_usec 1375755456
+user_usec 1369913123
+system_usec 5842332
+nice_usec 0
+nr_periods 33104
+nr_throttled 25403
+throttled_usec 1259708841
+nr_bursts 0
+burst_usec 0
+```
+
+`nr_throttled`: number of throttled, ennyi megszakítás történt. `throttled_usec`: kumulatív throttle idő, nanomásodpercben. Ezeknél viszonylag nagy számokat láthatunk, aminek a fő oka, hogy indítás óta van számolva a statisztika, és nem sikerült elsőre jól lefuttatnom a tesztet, így azok is benne vannak valószínűleg.
+
+---
