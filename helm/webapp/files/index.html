@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kubernetes homework</title>
+  <style>
+    body {
+      font-family: system-ui, sans-serif;
+      max-width: 40rem;
+      margin: 3rem auto;
+      padding: 0 1rem;
+      color: #1d1d1f;
+    }
+
+    h1 {
+      margin-bottom: .25rem;
+    }
+
+    p.sub {
+      margin-top: 0;
+      color: #555;
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: .5rem;
+      align-items: center;
+      margin: 1.5rem 0;
+    }
+
+    button {
+      font: inherit;
+      padding: .5rem 1rem;
+      border: 1px solid #0b5cad;
+      background: #0b5cad;
+      color: #fff;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+
+    button:disabled {
+      opacity: .6;
+      cursor: wait;
+    }
+
+    input {
+      font: inherit;
+      width: 4rem;
+      padding: .45rem;
+    }
+
+    pre {
+      background: #f4f4f6;
+      padding: 1rem;
+      border-radius: 6px;
+      min-height: 3rem;
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+
+<body>
+  <h1>Kubernetes homework</h1>
+  <p class="sub">Nginx frontend &rarr; Python backend</p>
+
+  <div class="actions">
+    <button data-url="/api/message">Get message</button>
+    <button data-url="/api/info">Get backend info</button>
+    <button id="compute">Run computation</button>
+    <label>for <input id="seconds" type="number" min="0" max="15" value="5"> s</label>
+  </div>
+
+  <pre id="output">Click a button to call the backend.</pre>
+
+  <p>Lorem ipsum dolor sit amet consectetur adipisicing elit. Aliquid distinctio et magni sunt saepe id a, voluptatibus
+    deserunt repellat neque quibusdam, unde ipsum quod, consequatur temporibus dolorum ad eveniet eum.
+    Eos, delectus doloremque hic ab omnis exercitationem corrupti provident, asperiores illum fugiat aut inventore
+    laboriosam quo itaque quae nesciunt nihil adipisci aliquid velit facere. Dicta soluta officia delectus atque
+    blanditiis.
+    Voluptates atque magnam provident repudiandae eligendi ut eum, vero nemo vitae quia dolores libero sed explicabo
+    cum, natus accusantium minus consectetur similique quo! Atque, laudantium quam. Ipsum impedit magni officia.
+    Reiciendis omnis, cum magnam voluptate dolorum adipisci, recusandae nemo nisi qui deserunt, repellendus rerum
+    quaerat unde dicta! Quaerat dolorum voluptates quisquam corrupti doloribus, nam eligendi ipsum sapiente voluptatibus
+    provident suscipit!
+    Perspiciatis cum dolore consequatur, atque enim molestiae, corporis perferendis asperiores reiciendis quam quidem
+    doloribus inventore itaque voluptas ex soluta tempora modi, animi quia maiores? Architecto dicta provident dolores
+    quia deleniti.
+  </p>
+
+  <script>
+    const output = document.getElementById("output");
+    const buttons = document.querySelectorAll("button");
+
+    async function call(url) {
+      buttons.forEach(b => b.disabled = true);
+      output.textContent = "GET " + url + " ...";
+      try {
+        const response = await fetch(url);
+        const body = await response.text();
+        let text = body;
+        try { text = JSON.stringify(JSON.parse(body), null, 2); } catch (_) { }
+        output.textContent = "GET " + url + " -> " + response.status + "\n\n" + text;
+      } catch (error) {
+        output.textContent = "GET " + url + " failed: " + error;
+      } finally {
+        buttons.forEach(b => b.disabled = false);
+      }
+    }
+
+    document.querySelectorAll("button[data-url]").forEach(b =>
+      b.addEventListener("click", () => call(b.dataset.url)));
+    document.getElementById("compute").addEventListener("click", () =>
+      call("/api/compute?seconds=" + encodeURIComponent(document.getElementById("seconds").value)));
+  </script>
+</body>
+
+</html>

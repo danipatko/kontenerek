@@ -1,0 +1,2 @@
+# Helm templates are Go templates, not plain YAML: Prettier breaks "{{" into "{ {".
+helm/**/templates/

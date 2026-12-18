@@ -1675,3 +1675,691 @@ $ kubectl get hpa python-hpa -n c05xz5
 NAME         REFERENCE                   TARGETS         MINPODS   MAXPODS   REPLICAS   AGE
 python-hpa   Deployment/python-backend   cpu: 408%/50%   2         5         5          3h36m
 ```
+
+---
+
+# 9 Helm chart és automatizált telepítés
+
+A chart a `helm/webapp` folderben van. A `templates/`-ben a config van, amit a `k8s/` folder tartalmából másoltam és paramétereztem be. Minden param a `values.yaml`-ból jön. A chart nem hoz létre namespace erőforrást, azt a `--create-namespace` flag intézi
+
+# 9.5.A Chart validálása
+
+```console
+$ helm lint ./helm/webapp
+
+==> Linting ./helm/webapp
+[INFO] Chart.yaml: icon is recommended
+
+1 chart(s) linted, 0 chart(s) failed
+```
+
+# 9.5.B Kubernetes erőforrások renderelése
+
+```console
+$ helm template webapp ./helm/webapp --namespace c05xz5
+---
+# Source: C05XZ5HW/templates/load-generator-configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+    name: load-generator-config
+    namespace: c05xz5
+
+data:
+    BACKEND_URL: "http://python-backend:6767"
+    REQUEST_INTERVAL: "1"
+    COMPUTE_DURATION: "5"
+    CONCURRENT_REQUESTS: "3"
+
+---
+# Source: C05XZ5HW/templates/nginx-configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+    name: nginx-config
+    namespace: c05xz5
+data:
+    # The upstream port in nginx.conf comes from .Values.python.service.port (tpl).
+    nginx.conf: |
+        upstream python_backend {
+            server python-backend:6767;
+        }
+
+        server {
+            listen 80;
+            server_name _;
+            ...
+        }
+
+    index.html: |
+        <!DOCTYPE html>
+        <html lang="en">
+        ...
+        </html>
+
+---
+# Source: C05XZ5HW/templates/nginx-service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+    name: nginx-frontend
+    namespace: c05xz5
+    labels:
+        app: nginx-frontend
+spec:
+    type: NodePort
+    selector:
+        app: nginx-frontend
+    ports:
+        - name: http
+          port: 80
+          targetPort: 80
+          nodePort: 30033
+
+---
+# Source: C05XZ5HW/templates/python-service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+    name: python-backend
+    namespace: c05xz5
+    labels:
+        app: python-backend
+spec:
+    type: ClusterIP
+    selector:
+        app: python-backend
+    ports:
+        - name: http
+          port: 6767
+          targetPort: 5000
+
+---
+# Source: C05XZ5HW/templates/load-generator-deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+    name: python-load-generator
+    namespace: c05xz5
+    labels:
+        app: python-load-generator
+spec:
+    replicas: 1
+    selector:
+        matchLabels:
+            app: python-load-generator
+    template:
+        metadata:
+            labels:
+                app: python-load-generator
+            annotations:
+                # envFrom is read only at container start. This hash changes with the
+                # ConfigMap, so `helm upgrade` restarts the pod and the new values apply.
+                checksum/config: a72090cc3844d64d6e1f8eefaa122cd6793f79698aed19c565b73164ae4f99cd
+        spec:
+            containers:
+                - name: python-load-generator
+                  # Same image as the backend (task 2.3).
+                  image: "python-homework:1.0"
+                  imagePullPolicy: IfNotPresent
+                  env:
+                      - name: APP_MODE
+                        value: "load-generator"
+                  envFrom:
+                      - configMapRef:
+                            name: load-generator-config
+                  resources:
+                      limits:
+                        cpu: 200m
+                        memory: 128Mi
+                      requests:
+                        cpu: 50m
+                        memory: 64Mi
+
+---
+# Source: C05XZ5HW/templates/nginx-deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+    name: nginx-frontend
+    namespace: c05xz5
+    labels:
+        app: nginx-frontend
+spec:
+    replicas: 1
+    selector:
+        matchLabels:
+            app: nginx-frontend
+    template:
+        metadata:
+            labels:
+                app: nginx-frontend
+            annotations:
+                # Changes when the ConfigMap changes, so `helm upgrade` restarts nginx.
+                checksum/config: 1f78f13ef6fc59083330911f7a48cd45bc36456ee85aab332ad344d0ba2faef2
+        spec:
+            containers:
+                - name: nginx
+                  image: nginx:stable
+                  ports:
+                      - name: http
+                        containerPort: 80
+                  volumeMounts:
+                      - name: nginx-config
+                        mountPath: /etc/nginx/conf.d
+                        readOnly: true
+                      - name: nginx-html
+                        mountPath: /usr/share/nginx/html
+                        readOnly: true
+                  resources:
+                      limits:
+                        cpu: 250m
+                        memory: 128Mi
+                      requests:
+                        cpu: 50m
+                        memory: 64Mi
+            volumes:
+                - name: nginx-config
+                  configMap:
+                      name: nginx-config
+                      items:
+                          - key: nginx.conf
+                            path: default.conf
+                - name: nginx-html
+                  configMap:
+                      name: nginx-config
+                      items:
+                          - key: index.html
+                            path: index.html
+
+---
+# Source: C05XZ5HW/templates/python-deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+    name: python-backend
+    namespace: c05xz5
+    labels:
+        app: python-backend
+spec:
+    replicas: 2
+    selector:
+        matchLabels:
+            app: python-backend
+    template:
+        metadata:
+            labels:
+                app: python-backend
+        spec:
+            containers:
+                - name: python-backend
+                  image: "python-homework:1.0"
+                  imagePullPolicy: IfNotPresent
+                  env:
+                      - name: APP_MODE
+                        value: "server"
+                  ports:
+                      - name: http
+                        containerPort: 5000
+                  readinessProbe:
+                      httpGet:
+                          path: /health
+                          port: http
+                      initialDelaySeconds: 2
+                      periodSeconds: 5
+                      timeoutSeconds: 3
+                  livenessProbe:
+                      httpGet:
+                          path: /health
+                          port: http
+                      initialDelaySeconds: 10
+                      periodSeconds: 10
+                      timeoutSeconds: 5
+                      failureThreshold: 3
+                  resources:
+                      limits:
+                        cpu: 500m
+                        memory: 256Mi
+                      requests:
+                        cpu: 100m
+                        memory: 128Mi
+
+---
+# Source: C05XZ5HW/templates/python-hpa.yaml
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+    name: python-hpa
+    namespace: c05xz5
+spec:
+    scaleTargetRef:
+        apiVersion: apps/v1
+        kind: Deployment
+        name: python-backend
+    minReplicas: 2
+    maxReplicas: 5
+    metrics:
+        - type: Resource
+          resource:
+              name: cpu
+              target:
+                  type: Utilization
+                  averageUtilization: 50
+```
+
+# 9.5.C Telepítés
+
+A korábban `kubectl`-lell létrehozott erőforrásokat először törölni kellett, mert a Helm nem vesz át olyan objektumot, amin nincs rajta a `app.kubernetes.io/managed-by: Helm` tagje.
+
+```console
+$ kubectl delete -f k8s/
+configmap "load-generator-config" deleted from c05xz5 namespace
+deployment.apps "python-load-generator" deleted from c05xz5 namespace
+namespace "c05xz5" deleted
+configmap "nginx-config" deleted from c05xz5 namespace
+deployment.apps "nginx-frontend" deleted from c05xz5 namespace
+service "nginx-frontend" deleted from c05xz5 namespace
+deployment.apps "python-backend" deleted from c05xz5 namespace
+horizontalpodautoscaler.autoscaling "python-hpa" deleted from c05xz5 namespace
+service "python-backend" deleted from c05xz5 namespace
+```
+
+A namespace-t a `deploy.sh` hozta létre újra a `--create-namespace` kapcsolóval:
+
+```console
+$ ./deploy.sh
+>>> release 'webapp' not found in 'c05xz5': installing
+Release "webapp" does not exist. Installing it now.
+NAME: webapp
+LAST DEPLOYED: Fri Dec 18 01:17:45 2026
+NAMESPACE: c05xz5
+STATUS: deployed
+REVISION: 1
+DESCRIPTION: Install complete
+TEST SUITE: None
+
+NAME: webapp
+LAST DEPLOYED: Fri Dec 18 01:17:45 2026
+NAMESPACE: c05xz5
+STATUS: deployed
+REVISION: 1
+DESCRIPTION: Install complete
+RESOURCES:
+==> v1/Pod(related)
+NAME                                     READY   STATUS              RESTARTS   AGE
+python-load-generator-5c5b67cbd4-4nwdz   0/1     ContainerCreating   0          1s
+nginx-frontend-569c76bc78-jcm2l   0/1   ContainerCreating   0     1s
+python-backend-6b87849675-jcdzr   0/1   ContainerCreating   0     0s
+python-backend-6b87849675-tkb8c   0/1   ContainerCreating   0     1s
+
+==> v2/HorizontalPodAutoscaler
+NAME         REFERENCE                   TARGETS              MINPODS   MAXPODS   REPLICAS   AGE
+python-hpa   Deployment/python-backend   cpu: <unknown>/50%   2         5         2          1s
+
+==> v1/ConfigMap
+NAME                    DATA   AGE
+load-generator-config   4      1s
+nginx-config   2     1s
+
+==> v1/Service
+NAME             TYPE       CLUSTER-IP      EXTERNAL-IP   PORT(S)        AGE
+nginx-frontend   NodePort   10.43.209.145   <none>        80:30033/TCP   1s
+python-backend   ClusterIP   10.43.226.60   <none>   6767/TCP   1s
+
+==> v1/Deployment
+NAME                    READY   UP-TO-DATE   AVAILABLE   AGE
+python-load-generator   0/1     1            0           1s
+nginx-frontend   0/1   1     0     1s
+python-backend   0/2   2     0     1s
+
+
+TEST SUITE: None
+```
+
+A backend 2 replikával indult. Két perc múlva már 5 replika futott, mert a load generator az alapértelmezett 1/5/3 beállítással is 241%-os CPU kihasználtságot okozott:
+
+```console
+$ kubectl get all,hpa,cm -n c05xz5
+NAME                                         READY   STATUS    RESTARTS   AGE
+pod/nginx-frontend-569c76bc78-jcm2l          1/1     Running   0          2m10s
+pod/python-backend-6b87849675-598nq          1/1     Running   0          83s
+pod/python-backend-6b87849675-c5jt8          1/1     Running   0          68s
+pod/python-backend-6b87849675-fwvg2          1/1     Running   0          83s
+pod/python-backend-6b87849675-jcdzr          1/1     Running   0          2m9s
+pod/python-backend-6b87849675-tkb8c          1/1     Running   0          2m10s
+pod/python-load-generator-5c5b67cbd4-4nwdz   1/1     Running   0          2m10s
+
+NAME                     TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)        AGE
+service/nginx-frontend   NodePort    10.43.209.145   <none>        80:30033/TCP   2m10s
+service/python-backend   ClusterIP   10.43.226.60    <none>        6767/TCP       2m10s
+
+NAME                                    READY   UP-TO-DATE   AVAILABLE   AGE
+deployment.apps/nginx-frontend          1/1     1            1           2m10s
+deployment.apps/python-backend          5/5     5            5           2m10s
+deployment.apps/python-load-generator   1/1     1            1           2m10s
+
+NAME                                               DESIRED   CURRENT   READY   AGE
+replicaset.apps/nginx-frontend-569c76bc78          1         1         1       2m10s
+replicaset.apps/python-backend-6b87849675          5         5         5       2m10s
+replicaset.apps/python-load-generator-5c5b67cbd4   1         1         1       2m10s
+
+NAME                                             REFERENCE                   TARGETS         MINPODS   MAXPODS   REPLICAS   AGE
+horizontalpodautoscaler.autoscaling/python-hpa   Deployment/python-backend   cpu: 241%/50%   2         5         5          2m10s
+
+NAME                              DATA   AGE
+configmap/kube-root-ca.crt        1      2m10s
+configmap/load-generator-config   4      2m10s
+configmap/nginx-config            2      2m10s
+```
+
+# 9.5.D Release vizsgálata
+
+```console
+$ helm list -n c05xz5
+NAME  	NAMESPACE	REVISION	UPDATED                                	STATUS  	CHART         	APP VERSION
+webapp	c05xz5   	1       	2026-12-18 01:17:45.785473233 +0100 CET	deployed	C05XZ5HW-0.1.0	1.0
+```
+
+```console
+$ helm status webapp -n c05xz5
+NAME: webapp
+LAST DEPLOYED: Fri Dec 18 01:17:45 2026
+NAMESPACE: c05xz5
+STATUS: deployed
+REVISION: 1
+DESCRIPTION: Install complete
+RESOURCES:
+==> v1/Pod(related)
+NAME                                     READY   STATUS    RESTARTS   AGE
+python-load-generator-5c5b67cbd4-4nwdz   1/1     Running   0          6m38s
+nginx-frontend-569c76bc78-jcm2l   1/1   Running   0     6m38s
+python-backend-6b87849675-598nq   1/1   Running   0     5m51s
+python-backend-6b87849675-c5jt8   1/1   Running   0     5m36s
+python-backend-6b87849675-fwvg2   1/1   Running   0     5m51s
+python-backend-6b87849675-jcdzr   1/1   Running   0     6m37s
+python-backend-6b87849675-tkb8c   1/1   Running   0     6m38s
+
+==> v2/HorizontalPodAutoscaler
+NAME         REFERENCE                   TARGETS         MINPODS   MAXPODS   REPLICAS   AGE
+python-hpa   Deployment/python-backend   cpu: 172%/50%   2         5         5          6m38s
+
+==> v1/ConfigMap
+NAME                    DATA   AGE
+load-generator-config   4      6m38s
+nginx-config   2     6m38s
+
+==> v1/Service
+NAME             TYPE       CLUSTER-IP      EXTERNAL-IP   PORT(S)        AGE
+nginx-frontend   NodePort   10.43.209.145   <none>        80:30033/TCP   6m38s
+python-backend   ClusterIP   10.43.226.60   <none>   6767/TCP   6m38s
+
+==> v1/Deployment
+NAME                    READY   UP-TO-DATE   AVAILABLE   AGE
+python-load-generator   1/1     1            1           6m38s
+nginx-frontend   1/1   1     1     6m38s
+python-backend   5/5   5     5     6m38s
+
+
+TEST SUITE: None
+```
+
+A `helm get values` paramcs alapból csak a telepítéskor megadott valueokat mutatja. Ilyen nem volt, ezért `null` az eredmény. Az `--all` kapcsolóval a `values.yaml`-lel behelyettesített értékek így látszanak:
+
+```console
+$ helm get values webapp -n c05xz5
+USER-SUPPLIED VALUES:
+null
+
+$ helm get values webapp -n c05xz5 --all
+COMPUTED VALUES:
+hpa:
+  enabled: true
+  maxReplicas: 5
+  minReplicas: 2
+  targetCPUUtilizationPercentage: 50
+loadGenerator:
+  config:
+    computeDuration: 5
+    concurrentRequests: 3
+    requestInterval: 1
+  replicas: 1
+  resources:
+    limits:
+      cpu: 200m
+      memory: 128Mi
+    requests:
+      cpu: 50m
+      memory: 64Mi
+nginx:
+  image: nginx:stable
+  replicas: 1
+  resources:
+    limits:
+      cpu: 250m
+      memory: 128Mi
+    requests:
+      cpu: 50m
+      memory: 64Mi
+  service:
+    nodePort: 30033
+    type: NodePort
+python:
+  image:
+    pullPolicy: IfNotPresent
+    repository: python-homework
+    tag: "1.0"
+  replicas: 2
+  resources:
+    limits:
+      cpu: 500m
+      memory: 256Mi
+    requests:
+      cpu: 100m
+      memory: 128Mi
+  service:
+    port: 6767
+```
+
+# 9.5.E Konfiguráció módosítása és upgrade
+
+A `values.yaml`-ben a `requestInterval` értékét átírtam `1`-ről `5`-re, majd újra lefuttattam a scriptet.
+
+```console
+$ ./deploy.sh
+>>> release 'webapp' exists in 'c05xz5': upgrading
+Release "webapp" has been upgraded. Happy Helming!
+NAME: webapp
+LAST DEPLOYED: Fri Dec 18 01:26:51 2026
+NAMESPACE: c05xz5
+STATUS: deployed
+REVISION: 3
+DESCRIPTION: Upgrade complete
+TEST SUITE: None
+
+NAME: webapp
+LAST DEPLOYED: Fri Dec 18 01:26:51 2026
+NAMESPACE: c05xz5
+STATUS: deployed
+REVISION: 3
+DESCRIPTION: Upgrade complete
+RESOURCES:
+==> v1/Deployment
+NAME                    READY   UP-TO-DATE   AVAILABLE   AGE
+python-load-generator   1/1     1            1           9m6s
+nginx-frontend   1/1   1     1     9m6s
+python-backend   5/5   5     5     9m6s
+
+==> v1/Pod(related)
+NAME                                     READY   STATUS    RESTARTS   AGE
+python-load-generator-769dff6cb4-cxskr   1/1     Running   0          67s
+nginx-frontend-569c76bc78-jcm2l   1/1   Running   0     9m6s
+python-backend-6b87849675-598nq   1/1   Running   0     8m19s
+python-backend-6b87849675-c5jt8   1/1   Running   0     8m4s
+python-backend-6b87849675-fwvg2   1/1   Running   0     8m19s
+python-backend-6b87849675-jcdzr   1/1   Running   0     9m5s
+python-backend-6b87849675-tkb8c   1/1   Running   0     9m6s
+
+==> v2/HorizontalPodAutoscaler
+NAME         REFERENCE                   TARGETS        MINPODS   MAXPODS   REPLICAS   AGE
+python-hpa   Deployment/python-backend   cpu: 94%/50%   2         5         5          9m6s
+
+==> v1/ConfigMap
+NAME                    DATA   AGE
+load-generator-config   4      9m6s
+nginx-config   2     9m6s
+
+==> v1/Service
+NAME             TYPE       CLUSTER-IP      EXTERNAL-IP   PORT(S)        AGE
+nginx-frontend   NodePort   10.43.209.145   <none>        80:30033/TCP   9m6s
+python-backend   ClusterIP   10.43.226.60   <none>   6767/TCP   9m6s
+
+
+TEST SUITE: None
+```
+
+A pod watch-ban látszik, hogy csak a load generator indult újra, mert csak az ő ConfigMap-je változott. Az nginx és a backend podok maradtak ugyanazok.
+
+```console
+$ kubectl get pods -n c05xz5 -w
+NAME                                     READY   STATUS    RESTARTS   AGE
+nginx-frontend-569c76bc78-jcm2l          1/1     Running   0          7m47s
+python-backend-6b87849675-598nq          1/1     Running   0          7m
+python-backend-6b87849675-c5jt8          1/1     Running   0          6m45s
+python-backend-6b87849675-fwvg2          1/1     Running   0          7m
+python-backend-6b87849675-jcdzr          1/1     Running   0          7m46s
+python-backend-6b87849675-tkb8c          1/1     Running   0          7m47s
+python-load-generator-5c5b67cbd4-4nwdz   1/1     Running   0          7m47s
+python-load-generator-769dff6cb4-cxskr   0/1     Pending   0          0s
+python-load-generator-769dff6cb4-cxskr   0/1     Pending   0          0s
+python-load-generator-769dff6cb4-cxskr   0/1     ContainerCreating   0          0s
+python-load-generator-769dff6cb4-cxskr   0/1     ContainerCreating   0          1s
+python-load-generator-769dff6cb4-cxskr   1/1     Running             0          1s
+python-load-generator-5c5b67cbd4-4nwdz   1/1     Terminating         0          8m
+python-load-generator-5c5b67cbd4-4nwdz   1/1     Terminating         0          8m
+python-load-generator-5c5b67cbd4-4nwdz   0/1     Error               0          8m2s
+python-load-generator-5c5b67cbd4-4nwdz   0/1     Error               0          8m3s
+python-load-generator-5c5b67cbd4-4nwdz   0/1     Error               0          8m3s
+```
+
+Az érték frissült:
+
+```console
+$ kubectl exec deploy/python-load-generator -n c05xz5 -- printenv REQUEST_INTERVAL
+5
+```
+
+```console
+$ helm history webapp -n c05xz5
+REVISION	UPDATED                 	STATUS    	CHART         	APP VERSION	DESCRIPTION
+1       	Fri Dec 18 01:17:45 2026	superseded	C05XZ5HW-0.1.0	1.0        	Install complete
+2       	Fri Dec 18 01:25:44 2026	failed    	C05XZ5HW-0.1.0	1.0        	Upgrade "webapp" failed: conflict occurred while applying object c05xz5/python-backend apps/v1, Kind=Deployment: Apply failed with 1 conflict: conflict with "k3s" with subresource "scale" using apps/v1: .spec.replicas
+3       	Fri Dec 18 01:26:51 2026	deployed  	C05XZ5HW-0.1.0	1.0        	Upgrade complete
+```
+
+# 9.5.F Eltávolítás
+
+```console
+$ helm uninstall webapp -n c05xz5
+release "webapp" uninstalled
+
+$ kubectl get all,cm,secret -n c05xz5
+NAME                         DATA   AGE
+configmap/kube-root-ca.crt   1      9m49s
+
+$ kubectl get ns c05xz5
+NAME     STATUS   AGE
+c05xz5   Active   9m54s
+```
+
+A `helm uninstall` törölte mind a 8 resourcet. Csak a `kube-root-ca.crt` maradt, amit a Kubernetes minden namespace-ben magától létrehoz. A namespace megmaradt, mert a `--create-namespace` hozta létre, a `kubectl delete ns c05xz5` paranccsal lehet törölni.
+
+```console
+$ kubectl get pods -n c05xz5 -w
+...
+nginx-frontend-569c76bc78-jcm2l          1/1     Terminating         0          9m46s
+python-backend-6b87849675-jcdzr          1/1     Terminating         0          9m45s
+python-backend-6b87849675-fwvg2          1/1     Terminating         0          8m59s
+python-backend-6b87849675-tkb8c          1/1     Terminating         0          9m46s
+python-backend-6b87849675-c5jt8          1/1     Terminating         0          8m44s
+python-load-generator-769dff6cb4-cxskr   1/1     Terminating         0          107s
+python-backend-6b87849675-598nq          1/1     Terminating         0          8m59s
+...
+python-backend-6b87849675-jcdzr          0/1     Completed           0          9m45s
+python-backend-6b87849675-tkb8c          0/1     Completed           0          9m46s
+nginx-frontend-569c76bc78-jcm2l          0/1     Completed           0          9m46s
+python-backend-6b87849675-fwvg2          0/1     Completed           0          8m59s
+python-backend-6b87849675-c5jt8          0/1     Completed           0          8m44s
+python-backend-6b87849675-598nq          0/1     Completed           0          8m59s
+python-load-generator-769dff6cb4-cxskr   0/1     Error               0          107s
+...
+```
+
+Újratelepítés:
+
+```console
+$ ./deploy.sh
+>>> release 'webapp' not found in 'c05xz5': installing
+Release "webapp" does not exist. Installing it now.
+NAME: webapp
+LAST DEPLOYED: Fri Dec 18 01:27:44 2026
+NAMESPACE: c05xz5
+STATUS: deployed
+REVISION: 1
+DESCRIPTION: Install complete
+TEST SUITE: None
+
+NAME: webapp
+LAST DEPLOYED: Fri Dec 18 01:27:44 2026
+NAMESPACE: c05xz5
+STATUS: deployed
+REVISION: 1
+DESCRIPTION: Install complete
+RESOURCES:
+==> v1/Pod(related)
+NAME                                     READY   STATUS              RESTARTS   AGE
+python-load-generator-769dff6cb4-rx2v9   0/1     ContainerCreating   0          0s
+nginx-frontend-569c76bc78-2vzd8   0/1   ContainerCreating   0     0s
+python-backend-6b87849675-9xq9c   0/1   ContainerCreating   0     0s
+python-backend-6b87849675-g5pvj   0/1   ContainerCreating   0     0s
+
+==> v2/HorizontalPodAutoscaler
+NAME         REFERENCE                   TARGETS              MINPODS   MAXPODS   REPLICAS   AGE
+python-hpa   Deployment/python-backend   cpu: <unknown>/50%   2         5         2          0s
+
+==> v1/ConfigMap
+NAME                    DATA   AGE
+load-generator-config   4      0s
+nginx-config   2     0s
+
+==> v1/Service
+NAME             TYPE       CLUSTER-IP     EXTERNAL-IP   PORT(S)        AGE
+nginx-frontend   NodePort   10.43.172.67   <none>        80:30033/TCP   0s
+python-backend   ClusterIP   10.43.186.136   <none>   6767/TCP   0s
+
+==> v1/Deployment
+NAME                    READY   UP-TO-DATE   AVAILABLE   AGE
+python-load-generator   0/1     1            0           0s
+nginx-frontend   0/1   1     0     0s
+python-backend   0/2   2     0     0s
+
+
+TEST SUITE: None
+```
+
+A backend ismét 2 replikával indult, majd a HPA felskálázta 5-re:
+
+```console
+$ kubectl get pods -n c05xz5 -w
+...
+python-backend-6b87849675-9xq9c          1/1     Running             0          6s
+python-backend-6b87849675-g5pvj          1/1     Running             0          6s
+python-backend-6b87849675-5wcqb          0/1     Pending             0          0s
+python-backend-6b87849675-m6pbq          0/1     Pending             0          0s
+...
+python-backend-6b87849675-5wcqb          1/1     Running             0          6s
+python-backend-6b87849675-m6pbq          1/1     Running             0          6s
+python-backend-6b87849675-qrcn4          0/1     Pending             0          0s
+...
+python-backend-6b87849675-qrcn4          1/1     Running             0          6s
+python-load-generator-769dff6cb4-rx2v9   1/1     Running             0          76s
+```

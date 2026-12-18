@@ -1,0 +1,50 @@
+python:
+    # Used by the backend AND the load generator (same image, different APP_MODE).
+    image:
+        repository: python-homework
+        tag: "1.0"
+        pullPolicy: IfNotPresent
+    replicas: 2
+    service:
+        port: 6767
+    resources:
+        requests:
+            cpu: "100m"
+            memory: "128Mi"
+        limits:
+            cpu: "500m"
+            memory: "256Mi"
+
+hpa:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 5
+    targetCPUUtilizationPercentage: 50
+
+nginx:
+    image: nginx:stable
+    replicas: 1
+    service:
+        type: NodePort
+        nodePort: 30033
+    resources:
+        requests:
+            cpu: "50m"
+            memory: "64Mi"
+        limits:
+            cpu: "250m"
+            memory: "128Mi"
+
+loadGenerator:
+    replicas: 1
+    resources:
+        requests:
+            cpu: "50m"
+            memory: "64Mi"
+        limits:
+            cpu: "200m"
+            memory: "128Mi"
+    config:
+        requestInterval: 5
+        computeDuration: 5
+        concurrentRequests: 3

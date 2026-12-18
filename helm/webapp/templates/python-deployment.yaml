@@ -1,0 +1,48 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+    name: python-backend
+    namespace: {{ .Release.Namespace }}
+    labels:
+        app: python-backend
+spec:
+    {{- /* With the HPA on, set replicas only at install: the HPA owns the field afterwards
+           (Helm 4 server-side apply would otherwise conflict with it on upgrade). */}}
+    {{- if or (not .Values.hpa.enabled) .Release.IsInstall }}
+    replicas: {{ .Values.python.replicas }}
+    {{- end }}
+    selector:
+        matchLabels:
+            app: python-backend
+    template:
+        metadata:
+            labels:
+                app: python-backend
+        spec:
+            containers:
+                - name: python-backend
+                  image: "{{ .Values.python.image.repository }}:{{ .Values.python.image.tag }}"
+                  imagePullPolicy: {{ .Values.python.image.pullPolicy }}
+                  env:
+                      - name: APP_MODE
+                        value: "server"
+                  ports:
+                      - name: http
+                        containerPort: 5000
+                  readinessProbe:
+                      httpGet:
+                          path: /health
+                          port: http
+                      initialDelaySeconds: 2
+                      periodSeconds: 5
+                      timeoutSeconds: 3
+                  livenessProbe:
+                      httpGet:
+                          path: /health
+                          port: http
+                      initialDelaySeconds: 10
+                      periodSeconds: 10
+                      timeoutSeconds: 5
+                      failureThreshold: 3
+                  resources:
+                      {{- toYaml .Values.python.resources | nindent 22 }}
