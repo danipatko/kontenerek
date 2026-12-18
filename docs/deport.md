@@ -1,6 +1,6 @@
 # Konténerek feladat megajánlott jegyért
 
-# 2.2 Python Flask backend létrehozása
+## 2.2 Python Flask backend létrehozása
 
 A python app a `./python-app` könyvtárban van elhelyezve. A specifikáció alapján 2 futtatási módja van, amit az `APP_MODE` env variable-lel lehet állítani.
 
@@ -313,7 +313,9 @@ $ curl "localhost:8080/api/compute?seconds=10"
 {"calculation":"prime numbers","execution_time":10.0,"hostname":"9eacacbb9d54","result":121615}
 ```
 
-# 3.1 Kubernetes deployment
+# 3 Kubernetes deployment (3.1-3.5)
+
+> **10.1 teszt #2, #4, #5, #6:** `/api/message`, `/api/compute`, 2 backend replika, `kubectl top` metrikák
 
 > A labor elkészítéséhez csináltam egy kis terminál utility-t. A lényege, hogy fel tudja venni a parancsokat és kimeneteiket amiket lefuttatok, majd kilépéskor ki tudom választani, hogy mely parancsokat exportáljam a jegyzőkönybe. Ennek használatához egy kis lokális k3s telepítményt használok WSL-en belül, így még az éles klaszterre telepítés előtt ki tudok próbálni minden konfigurációt. Ha minden jól megy a labor végére csak átmásolom a repo fájljait a klaszterre és ugyanúgy működni fog, mint itt. Remélem ez a megközelítés nem okoz problémát az értékelésben.
 
@@ -405,7 +407,9 @@ python-backend-b95957759-nbsng    1m           27Mi
 
 ---
 
-# 4.1 Load generator deployment
+# 4 Load generator
+
+## 4.1-4.3 Load generator deployment
 
 Létrehoztam a load generator deploymentet a specifikáció alapján (`k8s/load-generator-deployment.yaml` valamint `k8s/load-generator-configmap.yaml`), majd apply-oltam a changeket:
 
@@ -426,56 +430,13 @@ NAME                    READY   UP-TO-DATE   AVAILABLE   AGE
 python-load-generator   1/1     1            1           10s
 ```
 
-<!--
-A load generator jelenleg ezeken a beállításokon fut:
-
-```yaml
-data:
-    BACKEND_URL: "http://python-backend:6767"
-    REQUEST_INTERVAL: "1"
-    COMPUTE_DURATION: "5"
-    CONCURRENT_REQUESTS: "3"
-```
-
-Az apply után elindul egy darab load generator pod replica (`python-load-generator-64bdc67bcb-g8vbn`), amely elkezdi requestekkel bombázni a server deploymentet. Ezt kézzel is lecsekkeltem, és az alábbi eredményeket kaptam.
-
-```console
-$ kubectl get hpa python-hpa -n c05xz5
-NAME         REFERENCE                   TARGETS       MINPODS   MAXPODS   REPLICAS   AGE
-python-hpa   Deployment/python-backend   cpu: 1%/50%   2         5         2          15s
-
-$ kubectl get hpa python-hpa -n c05xz5
-NAME         REFERENCE                   TARGETS         MINPODS   MAXPODS   REPLICAS   AGE
-python-hpa   Deployment/python-backend   cpu: 163%/50%   2         5         2          38s
-
-$ kubectl get hpa python-hpa -n c05xz5
-NAME         REFERENCE                   TARGETS         MINPODS   MAXPODS   REPLICAS   AGE
-python-hpa   Deployment/python-backend   cpu: 358%/50%   2         5         4          46s
-
-$ kubectl get hpa python-hpa -n c05xz5
-NAME         REFERENCE                   TARGETS         MINPODS   MAXPODS   REPLICAS   AGE
-python-hpa   Deployment/python-backend   cpu: 358%/50%   2         5         4          59s
-
-$ kubectl get hpa python-hpa -n c05xz5
-NAME         REFERENCE                   TARGETS         MINPODS   MAXPODS   REPLICAS   AGE
-python-hpa   Deployment/python-backend   cpu: 299%/50%   2         5         5          68s
-
-$ kubectl get hpa python-hpa -n c05xz5
-NAME         REFERENCE                   TARGETS         MINPODS   MAXPODS   REPLICAS   AGE
-python-hpa   Deployment/python-backend   cpu: 213%/50%   2         5         5          84s
-
-$ kubectl get hpa python-hpa -n c05xz5
-NAME         REFERENCE                   TARGETS         MINPODS   MAXPODS   REPLICAS   AGE
-python-hpa   Deployment/python-backend   cpu: 236%/50%   2         5         5          111s
-```
-
-A logokból látható, hogy ~2 perc alatt felscalel 2-ről 5 darab replica-ra, illetve a használt cpu idő még így is meghaladja a target CPU limitet a server deploymenten, majdnem ötszöröse. Így kb 25 replicara lenne szükség ahhoz hogy a podokon az 50%-os target teljesíthető legyen. Egyelőre ez csak egy rövid teszt. -->
-
 ---
 
-# 4.4 Load generator experiments
+## 4.4 Load generator experiments
 
-## 4.4.A Low load
+> **10.1 teszt #7:** a terhelés növelésével nő a Python CPU kihasználtsága
+
+### 4.4.A Low load
 
 Az alacsony terheléshez az alábbi env változókat használtam, 10 másodercenként, egy darab 1 másodperces request.
 
@@ -536,7 +497,7 @@ python-load-generator-69947f5ccf-jddml   1m           26Mi
 
 A top parancs kimenetében látszik, hogy a load balancer a `dw7gj` replikára küldött 2 requestet (beleértve az utolsót) is, így ennek még 38m CPU időt reportolt a top.
 
-## 4.4.B Medium load
+### 4.4.B Medium load
 
 Az eljárás ugyanaz, egyetlen különbség hogy átírtam a 3 környezeti változót. Most már 10 másodpercenként küld 2 darab 2 másodperc hosszú requestet.
 
@@ -590,7 +551,7 @@ python-load-generator-69947f5ccf-jddml   2m           26Mi
 
 Látható, hogy a CPU idő nőtt és több, mint az 500m-es limit, illetve a 2 backend replika nagyjából azonos CPU időt fogyaszt pillanatnyilag.
 
-## 4.4.C High load
+### 4.4.C High load
 
 Eljárás ugyanaz. Ezúttal 1 másodpercenként küld 10 darab 10 sec hosszú requestet.
 
@@ -694,7 +655,9 @@ burst_usec 0
 
 ---
 
-# 6.1
+# 6 Horizontal Pod Autoscaling (HPA)
+
+## 6.1 HPA konfiguráció
 
 `k8s/python-hpa.yaml` deployolása:
 
@@ -731,11 +694,11 @@ NAME         REFERENCE                   TARGETS       MINPODS   MAXPODS   REPLI
 python-hpa   Deployment/python-backend   cpu: 6%/50%   2         5         2          4m36s
 ```
 
-# 6.2
+## 6.2 HPA kísérletek
 
 Az eljárás nagyjából ugyanaz, mint a 4.4 feladat esetén. Itt a feladat nem folyamatosan növekvő terhelést kér, hanem alacsony -> magas -> alacsony terhelést.
 
-## 6.2.A
+### 6.2.A Minimum replica count
 
 Az alacsony loaddal kezdve, látható hogy stabilan 2 pod van csak.
 
@@ -799,7 +762,9 @@ python-hpa   Deployment/python-backend   cpu: 23%/50%    2         5         2  
 python-hpa   Deployment/python-backend   cpu: 13%/50%    2         5         2          35m
 ```
 
-## 6.2.B High load
+### 6.2.B Scale up
+
+> **10.1 teszt #8:** a HPA felskálázza a replikákat, legfeljebb 5-ig
 
 High load config: másodpercenként 10 darab 10 másodperc hosszú request.
 
@@ -908,7 +873,9 @@ Minden replikán is 370-460% a CPU, minden pod közel van az 500m limithez, így
 
 ---
 
-## 6.2.C Downscaling
+### 6.2.C Scale down
+
+> **10.1 teszt #9:** a terhelés csökkentése után a replikák száma visszaáll 2-re
 
 Visszaállítottam az alacsony loadot.
 
@@ -1020,11 +987,15 @@ python-backend-b95957759-kl7bk   0/1     Completed     0          9m15s
 
 ---
 
-# 7.1 Pyhton backend recovery
+# 7 Fault tolerance and application recovery
+
+## 7.1 Python backend recovery
+
+> **10.1 teszt #3, #10:** a curl loopban több backend hostname látszik, a törölt pod helyett új jön létre
 
 2 futó python backend instance:
 
-````console
+```console
 $ kubectl get pods -n c05xz5 -l app=python-backend -o wide
 NAME                             READY   STATUS    RESTARTS   AGE   IP           NODE              NOMINATED NODE   READINESS GATES
 python-backend-b95957759-dw7gj   1/1     Running   0          8h    10.42.0.14   desktop-7pujmos   <none>           <none>
@@ -1036,7 +1007,7 @@ Egyet kilövök:
 ```console
 $ kubectl delete pod python-backend-b95957759-dw7gj -n c05xz5
 pod "python-backend-b95957759-dw7gj" deleted from c05xz5 namespace
-````
+```
 
 ```console
 $ kubectl get pods -n c05xz5 -w
@@ -1122,109 +1093,9 @@ $ while true; do echo "$(date +%T) $(curl -s --max-time 2 -w ' %{http_code}' loc
 
 A logok alapján szépen látszik, hogy nem történt kimaradás. Ellenben amíg a másik konténer rekreálódott, a megmaradt `nbsng` konténer kezelte az összes requestet.
 
-# 7.2 Nginx backend recovery
+## 7.2 Nginx frontend recovery
 
-2 futó python backend instance:
-
-````console
-$ kubectl get pods -n c05xz5 -l app=python-backend -o wide
-NAME                             READY   STATUS    RESTARTS   AGE   IP           NODE              NOMINATED NODE   READINESS GATES
-python-backend-b95957759-dw7gj   1/1     Running   0          8h    10.42.0.14   desktop-7pujmos   <none>           <none>
-python-backend-b95957759-nbsng   1/1     Running   0          8h    10.42.0.15   desktop-7pujmos   <none>           <none>
-```
-
-Egyet kilövök:
-
-```console
-$ kubectl delete pod python-backend-b95957759-dw7gj -n c05xz5
-pod "python-backend-b95957759-dw7gj" deleted from c05xz5 namespace
-````
-
-```console
-$ kubectl get pods -n c05xz5 -w
-NAME                              READY   STATUS    RESTARTS   AGE
-nginx-frontend-76c6598fcb-qhjfq   1/1     Running   0          8h
-python-backend-b95957759-dw7gj    1/1     Running   0          8h
-python-backend-b95957759-nbsng    1/1     Running   0          8h
-python-backend-b95957759-dw7gj    1/1     Terminating   0          8h
-python-backend-b95957759-dw7gj    1/1     Terminating   0          8h
-python-backend-b95957759-wptxj    0/1     Pending       0          0s
-python-backend-b95957759-wptxj    0/1     Pending       0          0s
-python-backend-b95957759-wptxj    0/1     ContainerCreating   0          0s
-python-backend-b95957759-dw7gj    0/1     Completed           0          8h
-python-backend-b95957759-wptxj    0/1     ContainerCreating   0          0s
-python-backend-b95957759-wptxj    0/1     Running             0          1s
-python-backend-b95957759-dw7gj    0/1     Completed           0          8h
-python-backend-b95957759-dw7gj    0/1     Completed           0          8h
-python-backend-b95957759-wptxj    1/1     Running             0          6s
-python-backend-b95957759-wptxj    1/1     Running             0          6s
-```
-
-Látszik, hogy a korábbi pod (`dw7gj`) terminating státuszba kerül a törlés hatására, de mivel a replicasetben muszáj 2 darabnak lennie, ezért a Kubernetes egyből létrehoz egy másik példányt (`wptxj`).
-
-```console
-$ kubectl get pods -n c05xz5 -l app=python-backend -o wide
-NAME                             READY   STATUS    RESTARTS   AGE   IP           NODE              NOMINATED NODE   READINESS GATES
-python-backend-b95957759-nbsng   1/1     Running   0          8h    10.42.0.15   desktop-7pujmos   <none>           <none>
-python-backend-b95957759-wptxj   1/1     Running   0          17s   10.42.0.36   desktop-7pujmos   <none>           <none>
-```
-
-A konténer sikeresen létrejött. Honnan tudjuk megállapítani, hogy nem volt kiesés az nginx szolgálatatásban? Csináltam egy kis shell scriptet, amely másodpercenként lekérdezi a /api/info endpointot. Ez odaadja azt a konténert, amely válaszol az adott requestre. Ha kimaradás van, akkor várhatóan 404-et fog adni az nginx, mert a proxyzott konténer nem válaszol.
-
-```console
-$ while true; do echo "$(date +%T) $(curl -s --max-time 2 -w ' %{http_code}' localhost:30033/api/info)"; sleep 1; done
-
-...
-23:21:03 {"hostname":"python-backend-b95957759-dw7gj","version":"1.0"}
- 200
-23:21:04 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
- 200
-23:21:05 {"hostname":"python-backend-b95957759-dw7gj","version":"1.0"}
- 200
-23:21:06 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
- 200
-23:21:07 {"hostname":"python-backend-b95957759-dw7gj","version":"1.0"}
- 200
-23:21:08 {"hostname":"python-backend-b95957759-dw7gj","version":"1.0"}
- 200
-23:21:09 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
- 200
-23:21:10 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
- 200
-23:21:11 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
- 200
-23:21:12 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
- 200
-23:21:13 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
- 200
-23:21:14 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
- 200
-23:21:15 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
- 200
-23:21:16 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
- 200
-23:21:17 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
- 200
-23:21:18 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
- 200
-23:21:19 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
- 200
-23:21:20 {"hostname":"python-backend-b95957759-wptxj","version":"1.0"}
- 200
-23:21:21 {"hostname":"python-backend-b95957759-wptxj","version":"1.0"}
- 200
-23:21:22 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
- 200
-23:21:23 {"hostname":"python-backend-b95957759-wptxj","version":"1.0"}
- 200
-23:21:24 {"hostname":"python-backend-b95957759-nbsng","version":"1.0"}
- 200
-...
-```
-
-A logok alapján szépen látszik, hogy nem történt kimaradás. Ellenben amíg a másik konténer rekreálódott, a megmaradt `nbsng` konténer kezelte az összes requestet.
-
----
+> **10.1 teszt #11:** a törölt nginx pod helyett új jön létre
 
 Ebben a feladatban a különbség az, hogy az nginx-ből csak 1 replica van, és egy single point of failure = ha meghal akkor a bejövő request nem fogja tudni elérni a python backend podjait.
 
@@ -1418,7 +1289,9 @@ $ while true; do echo "$(date +%T) $(curl -s --max-time 2 -w ' %{http_code} exit
 
 ---
 
-# 8.1 Nginx konfiguráció frissítése
+## 8.1 Nginx konfiguráció frissítése
+
+> **10.1 teszt #1, #12:** az nginx kiszolgálja a HTML oldalt, a ConfigMap változás érvénybe lép
 
 A `nginx/index.html` és a `k8s/nginx-configmap.yaml` fájlban az `index.html` részhez hozzáadtam egy lorem ipsum bekezdést, majd applyoltam a ConfigMapot:
 
@@ -1452,7 +1325,9 @@ Ez 1 replika esetén sem okoz kiesést, mert a rolling update előbb elindítja 
 
 ---
 
-# 8.2 Python alkalmazás frissítése
+## 8.2 Python alkalmazás frissítése
+
+> **10.1 teszt #13:** image frissítés rolling update-tel
 
 A `python-app/server.py`-ban átírtam az üzenetet és a verziót:
 
@@ -1580,7 +1455,9 @@ $ curl -s "localhost:30033/api/compute?seconds=2"
 
 ---
 
-# 8.3 Load generator konfiguráció frissítése
+## 8.3 Load generator konfiguráció frissítése
+
+> **10.1 teszt #12:** a load generator ConfigMap változása restart után érvénybe lép
 
 A `k8s/load-generator-configmap.yaml`-ban visszaállítottam a high load értékeket (1 másodpercenként 10 darab 10 másodperces request), majd applyoltam és újraindítottam a load generatort. Erre azért van szükség, mert a ConfigMapból jövő env változókat a futó konténer nem látja, csak induláskor olvassa be őket.
 
@@ -1682,7 +1559,9 @@ python-hpa   Deployment/python-backend   cpu: 408%/50%   2         5         5  
 
 A chart a `helm/webapp` folderben van. A `templates/`-ben a config van, amit a `k8s/` folder tartalmából másoltam és paramétereztem be. Minden param a `values.yaml`-ból jön. A chart nem hoz létre namespace erőforrást, azt a `--create-namespace` flag intézi
 
-# 9.5.A Chart validálása
+## 9.5 Helm validálás és telepítési kísérletek
+
+### 9.5.A Chart validálása
 
 ```console
 $ helm lint ./helm/webapp
@@ -1693,7 +1572,7 @@ $ helm lint ./helm/webapp
 1 chart(s) linted, 0 chart(s) failed
 ```
 
-# 9.5.B Kubernetes erőforrások renderelése
+### 9.5.B Kubernetes erőforrások renderelése
 
 ```console
 $ helm template webapp ./helm/webapp --namespace c05xz5
@@ -1947,7 +1826,9 @@ spec:
                   averageUtilization: 50
 ```
 
-# 9.5.C Telepítés
+### 9.5.C Telepítés
+
+> **10.1 teszt #14:** telepítés Helm-mel, minden erőforrás létrejön
 
 A korábban `kubectl`-lell létrehozott erőforrásokat először törölni kellett, mert a Helm nem vesz át olyan objektumot, amin nincs rajta a `app.kubernetes.io/managed-by: Helm` tagje.
 
@@ -2052,7 +1933,7 @@ configmap/load-generator-config   4      2m10s
 configmap/nginx-config            2      2m10s
 ```
 
-# 9.5.D Release vizsgálata
+### 9.5.D Release vizsgálata
 
 ```console
 $ helm list -n c05xz5
@@ -2160,7 +2041,9 @@ python:
     port: 6767
 ```
 
-# 9.5.E Konfiguráció módosítása és upgrade
+### 9.5.E Konfiguráció módosítása és upgrade
+
+> **10.1 teszt #15:** upgrade Helm-mel, a konfiguráció változás érvénybe lép
 
 A `values.yaml`-ben a `requestInterval` értékét átírtam `1`-ről `5`-re, majd újra lefuttattam a scriptet.
 
@@ -2256,7 +2139,9 @@ REVISION	UPDATED                 	STATUS    	CHART         	APP VERSION	DESCRIPT
 3       	Fri Dec 18 01:26:51 2026	deployed  	C05XZ5HW-0.1.0	1.0        	Upgrade complete
 ```
 
-# 9.5.F Eltávolítás
+### 9.5.F Eltávolítás
+
+> **10.1 teszt #16:** a Helm release eltávolítása
 
 ```console
 $ helm uninstall webapp -n c05xz5
